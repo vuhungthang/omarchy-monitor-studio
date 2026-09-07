@@ -1822,6 +1822,7 @@ Panel {
             Button {
               width: parent.width
               text: "Recommended Extend"
+              bordered: true
               enabled: root.recommendedExtend.valid && !root.assistanceBusy
               foreground: root.bar.foreground
               fontFamily: root.bar.fontFamily
@@ -1831,6 +1832,7 @@ Panel {
               width: parent.width
               text: "Mirror"
               tooltipText: root.recommendedMirror.valid ? root.recommendedMirror.summary : root.recommendedMirror.reason
+              bordered: true
               enabled: root.recommendedMirror.valid && !root.assistanceBusy
               foreground: root.bar.foreground
               fontFamily: root.bar.fontFamily
@@ -1839,6 +1841,7 @@ Panel {
             Button {
               width: parent.width
               text: "Arrange manually"
+              bordered: true
               enabled: !root.layoutApplying && !root.layoutConfirmationPending
               foreground: root.bar.foreground
               fontFamily: root.bar.fontFamily
@@ -2067,6 +2070,11 @@ Panel {
           }
 
           // ---------- Display Health: read-only until Preview ----------
+          PanelSeparator {
+            visible: root.displays.length > 0
+            foreground: root.bar.foreground
+          }
+
           ExpandableSection {
             width: parent.width
             title: "DISPLAY HEALTH"
@@ -2087,6 +2095,7 @@ Panel {
             Button {
               width: parent.width
               text: "Refresh diagnostics"
+              bordered: true
               foreground: root.bar.foreground
               fontFamily: root.bar.fontFamily
               onClicked: root.refresh("manual")
@@ -2094,6 +2103,7 @@ Panel {
             Button {
               width: parent.width
               text: "Copy sanitized report"
+              bordered: true
               enabled: !healthCopyProc.running
               foreground: root.bar.foreground
               fontFamily: root.bar.fontFamily
@@ -2120,6 +2130,7 @@ Panel {
             Button {
               width: parent.width
               text: "Preview safe repair"
+              bordered: true
               enabled: root.displayHealth.repairable && !root.assistanceBusy
               foreground: root.bar.foreground
               fontFamily: root.bar.fontFamily
