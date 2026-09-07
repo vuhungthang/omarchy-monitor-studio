@@ -6,6 +6,17 @@ All notable user-visible changes to Monitor Studio will be documented here.
 
 ### Added
 
+- Exact trusted connected-set restore after settled hotplug and startup through
+  the normal 15-second preview/watchdog, with per-generation loop suppression
+  and cross-panel editing guards. Connector-only legacy matches are excluded.
+- Separate actionable Undo/Open restore notifications using the installed Omarchy
+  single-click argv API. Neither action silently confirms a preview.
+- Read-only Display Health, allowlisted sanitized clipboard reports, and explicit
+  side-by-side repair through the existing confirmation transaction.
+- New connected-set Extend/Mirror/manual recommendations based only on advertised
+  modes, conservative refresh selection and valid existing scale/rotation.
+- Fake-compositor and pure/QML-control-flow regression coverage for these paths.
+
 - Public release documentation, security boundary, and aggregate verification.
 - Per-display rotation controls for landscape, portrait, and inverted orientations.
 - Per-display refresh-rate selection, filtered to modes supported at the chosen resolution.

@@ -24,6 +24,38 @@ failure cases so release verification does not alter the live desktop.
 | 13 | Brief EDID/KVM identity loss never deletes or overwrites a saved profile | observation-only mismatch and retained migration/profile state in `tests/profile-store.test.sh`; weak/ambiguous matcher cases | Pass (automated) |
 | 14 | Connector changes during Apply/Keep abort stale assumptions | hardware-generation rejection and stale-cancel tests in `tests/apply-layout.test.sh` | Pass (automated fake compositor) |
 
+## Next-release assistance (automated, not hardware certification)
+
+| Scenario | Evidence | Result |
+|---|---|---|
+| Settled hotplug/startup only, owner dispatch, busy/dirty/pending suppression and no repeat | Real QML snapshot handler executed in `tests/next-release.test.js`; event clock tests | Pass (automated seams) |
+| Exact trusted restore preview, Undo fence, reconnect re-arm, moved/weak/legacy exclusion, unchanged store | `tests/auto-restore.test.sh` with stateful fake compositor | Pass (automated) |
+| Manual preview serialized with auto restore | Shared-lock timeout regression in `tests/auto-restore.test.sh` | Pass (automated) |
+| Undo/Open notifications preserve argv and never confirm | Fake `omarchy` argv capture; stale transaction-specific Undo test | Pass (automated API boundary only) |
+| Health diagnostics and report contain no identity/path text | `tests/studio-model.test.js` including hostile strings | Pass (automated) |
+| Supported-mode Extend/Mirror plans and unavailable-mode rejection | `tests/studio-model.test.js`; existing backend preview/revert tests | Pass (automated) |
+| Health repair and recommendations use the real preview UI path | QML wiring tests and `qmllint` | Pass (static integration; live interaction pending) |
+
+### Required manual checks before release
+
+- Dock/undock with the panel closed, KVM identity churn, disabled-output return,
+  rapid bursts and multi-GPU systems. Verify one preview, not a restore loop.
+- Edit on a non-IPC-owner screen while docking; ensure no automatic mutation.
+- Test actual Omarchy notification Undo, Open, dismissal, DND, shell recreation
+  and stale history entries. Two entries are intentional: the installed API has
+  one persisted click action per notification, no two-button action API.
+- Let an automatic preview expire; verify watchdog rollback without Keep, then
+  explicitly Keep another preview and check saved workspaces and anchor.
+- Review Display Health, copy with/without `wl-copy`, inspect the copied report,
+  and exercise safe repair/revert on overlapping, disabled and mirrored layouts.
+- On a genuinely new set, exercise Extend, common-mode Mirror and manual setup;
+  check mixed scale/rotation, unlike aspect ratios and missing advertised modes.
+- Visually verify compact/full-screen layout, scrolling and keyboard focus.
+
+No live display mutation, plugin install, shell restart or hardware validation was
+performed for this implementation. The historical validation above does not
+constitute physical acceptance of the new features.
+
 ## Validation scope
 
 Automated validation passed using sanitized monitor fixtures. Physical

@@ -8,6 +8,8 @@ import qs.Commons
 import "Model.js" as Model
 import "TopologyModel.js" as Topology
 import "DisplayEventModel.js" as DisplayEvents
+import "StudioModel.js" as Studio
+import "SessionGuard.js" as SessionGuard
 
 Panel {
   id: root
@@ -60,6 +62,12 @@ Panel {
   property bool stateRefreshQueued: false
   property string stateRefreshQueuedReason: ""
   property bool stateProcHotplugScan: false
+  property double scanEventAt: 0
+  property string scanRestorePermission: "block"
+  property bool autoRestoreOwnsBusy: false
+  property bool burstRestoreBlocked: false
+  property string observedRestoreGeneration: ""
+  property var healthSnapshot: ({})
   property bool identifyActive: false
   property string confirmationScreenName: ""
   property int confirmationWorkspaceId: 0
@@ -102,6 +110,56 @@ Panel {
   property string storedAnchorDisplayName: ""
   property bool anchorDirty: false
   property var profileMatch: ({ status: "new", profileId: "", matches: [] })
+  property string sessionGuardId: SessionGuard.register()
+  readonly property bool blocksAutoRestore: root.layoutDirty || root.layoutDragging
+    || root.arrangementEditing || root.expandedLayoutOpen || root.layoutApplying
+    || root.layoutConfirmationPending || root.profileActionBusy || root.healthOpen
+  onBlocksAutoRestoreChanged: {
+    SessionGuard.setBlocked(root.sessionGuardId, root.blocksAutoRestore)
+    if (root.blocksAutoRestore && root.displayTransitioning) root.burstRestoreBlocked = true
+  }
+  Component.onDestruction: SessionGuard.remove(root.sessionGuardId)
+
+  property bool healthOpen: false
+  property string healthCopyStatus: ""
+  readonly property var displayHealth: Studio.displayHealth(root.displays, root.profileMatch,
+    root.workspaceAssignmentsActual, root.displayTransitioning, Topology)
+
+  function copyHealthReport() {
+    if (healthCopyProc.running) return
+    root.healthCopyStatus = ""
+    healthCopyProc.command = ["wl-copy", "--type", "text/plain", "--",
+      Studio.sanitizedReport(root.displays, root.profileMatch,
+        root.workspaceAssignmentsActual, root.displayTransitioning, Topology)]
+    healthCopyProc.running = true
+  }
+
+  property string dismissedSetupGeneration: ""
+  readonly property bool setupSuggested: root.profileMatch.status === "new"
+    && root.displays.length > 0 && !root.displayTransitioning
+    && root.healthSnapshot.hardwareGeneration
+    && root.dismissedSetupGeneration !== root.healthSnapshot.hardwareGeneration
+  readonly property var recommendedExtend: Studio.recommendedSetup(root.displays, "extend", Topology)
+  readonly property var recommendedMirror: Studio.recommendedSetup(root.displays, "mirror", Topology)
+  readonly property bool assistanceBusy: root.layoutApplying || root.layoutConfirmationPending
+    || root.profileActionBusy || root.layoutDirty || root.layoutDragging || root.displayTransitioning
+    || restoreLayoutProc.running
+
+  function applyRecommendedSetup(kind) {
+    if (root.assistanceBusy) return
+    var plan = kind === "mirror" ? root.recommendedMirror : root.recommendedExtend
+    if (!plan.valid) { root.layoutError = plan.reason; return }
+    root.anchorDisplayName = plan.anchor
+    root.beginDisplayPreview(plan.proposed, plan.previous, "topology", "",
+      Topology.workspacePayloadForPreset(root.workspacePayload(), plan.proposed, plan.anchor))
+  }
+
+  function arrangeNewSetManually() {
+    root.dismissedSetupGeneration = String(root.healthSnapshot.hardwareGeneration || "")
+    root.expandedSettingsSection = "monitors"
+    root.openExpandedLayout()
+  }
+
   property bool profileSectionOpen: false
   property bool profileActionBusy: false
   property string pendingProfileDeleteId: ""
@@ -489,6 +547,13 @@ Panel {
     }
     if (intent.bypassDebounce) hotplugQuietTimer.stop()
     root.stateProcHotplugScan = intent.settleTransition
+    root.scanEventAt = root.displayEventState.lastEventAt
+    root.scanRestorePermission = DisplayEvents.autoRestorePermission({
+      dirty: root.layoutDirty || SessionGuard.anyBlocked() || reason === "manual", dragging: root.layoutDragging,
+      editing: root.arrangementEditing || root.expandedLayoutOpen,
+      applying: root.layoutApplying, pending: root.layoutConfirmationPending,
+      profileBusy: root.profileActionBusy
+    })
     stateProc.running = true
   }
 
@@ -499,6 +564,7 @@ Panel {
   }
 
   function noteDisplayHardwareEvent() {
+    root.burstRestoreBlocked = root.burstRestoreBlocked || SessionGuard.anyBlocked()
     root.displayEventState = DisplayEvents.noteHardwareEvent(
       root.displayEventState, Date.now())
     root.displayTransitioning = root.displayEventState.transitioning
@@ -511,9 +577,20 @@ Panel {
     var snapshot = null
     try { snapshot = JSON.parse(String(raw || "{}")) } catch (e) {}
     if (!snapshot || !snapshot.hardwareGeneration) return
-    // A poll that was already in flight when the burst began may contain the
-    // partial dock state. Only the quiet-window scan may settle a transition.
-    if (root.displayEventState.transitioning && !root.stateProcHotplugScan) return
+    root.healthSnapshot = snapshot
+    if (!root.displayEventState.transitioning
+        && root.displayEventState.hardwareGeneration !== snapshot.hardwareGeneration) {
+      root.burstRestoreBlocked = root.burstRestoreBlocked || root.scanRestorePermission === "block"
+      root.noteDisplayHardwareEvent()
+      return
+    }
+    if (root.displayEventState.transitioning
+        && (!root.stateProcHotplugScan || root.scanEventAt !== root.displayEventState.lastEventAt
+            || Date.now() - root.displayEventState.lastEventAt < DisplayEvents.QUIET_WINDOW_MS)) {
+      hotplugQuietTimer.interval = DisplayEvents.QUIET_WINDOW_MS
+      hotplugQuietTimer.restart()
+      return
+    }
 
     var settled = DisplayEvents.settleSnapshot(
       root.displayEventState, snapshot.hardwareGeneration)
@@ -521,6 +598,22 @@ Panel {
     root.displayTransitioning = settled.state.transitioning
     if (settled.hardwareChanged && root.layoutConfirmationPending)
       root.cancelStaleDisplayPreview()
+    if (root.ownsDisplayIpc && !restoreLayoutProc.running
+        && root.observedRestoreGeneration !== snapshot.hardwareGeneration) {
+      root.observedRestoreGeneration = snapshot.hardwareGeneration
+      var permission = DisplayEvents.autoRestorePermission({
+        dirty: root.layoutDirty || SessionGuard.anyBlocked() || root.burstRestoreBlocked || root.scanRestorePermission === "block",
+        dragging: root.layoutDragging, editing: root.arrangementEditing || root.expandedLayoutOpen,
+        applying: root.layoutApplying, pending: root.layoutConfirmationPending,
+        profileBusy: root.profileActionBusy
+      })
+      restoreLayoutProc.command = ["bash", root.pluginScript("apply-layout.sh"),
+        "auto-restore", snapshot.hardwareGeneration, permission]
+      root.autoRestoreOwnsBusy = permission === "allow"
+      if (root.autoRestoreOwnsBusy) root.layoutApplying = true
+      restoreLayoutProc.running = true
+    }
+    root.burstRestoreBlocked = false
   }
 
   function cancelStaleDisplayPreview() {
@@ -1094,8 +1187,8 @@ Panel {
   implicitHeight: button.implicitHeight
 
   Component.onCompleted: {
-    restoreLayoutProc.command = ["bash", root.pluginScript("apply-layout.sh"), "restore"]
-    restoreLayoutProc.running = true
+    SessionGuard.setBlocked(root.sessionGuardId, root.blocksAutoRestore)
+    root.refresh()
     pendingTransactionProc.running = true
   }
 
@@ -1163,7 +1256,7 @@ Panel {
   // rest. External brightness changes are reflected whenever the panel is open.
   Timer {
     interval: 5000
-    running: root.opened || root.layoutConfirmationPending
+    running: root.ownsDisplayIpc || root.opened || root.layoutConfirmationPending
     repeat: true
     onTriggered: root.refresh()
   }
@@ -1251,9 +1344,19 @@ Panel {
   }
 
   Process {
+    id: healthCopyProc
+    onExited: function(exitCode) {
+      root.healthCopyStatus = exitCode === 0 ? "Sanitized report copied."
+        : "Copy failed. Check that wl-copy and the Wayland clipboard are available."
+    }
+  }
+
+  Process {
     id: restoreLayoutProc
     stderr: StdioCollector { id: restoreLayoutError; waitForEnd: true }
     onExited: function(exitCode) {
+      if (root.autoRestoreOwnsBusy) root.layoutApplying = false
+      root.autoRestoreOwnsBusy = false
       if (exitCode !== 0) {
         var message = String(restoreLayoutError.text || "").trim()
         root.layoutError = message || "Could not restore saved display layout"
@@ -1688,6 +1791,61 @@ Panel {
             }
           }
 
+          // ---------- New connected-set setup ----------
+          Column {
+            visible: root.setupSuggested
+            width: parent.width
+            spacing: Style.space(6)
+            PanelSectionHeader {
+              text: "NEW DISPLAY SETUP"
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+            }
+            Text {
+              width: parent.width
+              text: "No saved profile matches this connected set. Recommendations are previews, not automatic changes."
+              textFormat: Text.PlainText
+              color: root.bar.foreground
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+            Text {
+              width: parent.width
+              text: root.recommendedExtend.valid ? root.recommendedExtend.summary : root.recommendedExtend.reason
+              textFormat: Text.PlainText
+              color: root.bar.foreground
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+            Button {
+              width: parent.width
+              text: "Recommended Extend"
+              enabled: root.recommendedExtend.valid && !root.assistanceBusy
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              onClicked: root.applyRecommendedSetup("extend")
+            }
+            Button {
+              width: parent.width
+              text: "Mirror"
+              tooltipText: root.recommendedMirror.valid ? root.recommendedMirror.summary : root.recommendedMirror.reason
+              enabled: root.recommendedMirror.valid && !root.assistanceBusy
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              onClicked: root.applyRecommendedSetup("mirror")
+            }
+            Button {
+              width: parent.width
+              text: "Arrange manually"
+              enabled: !root.layoutApplying && !root.layoutConfirmationPending
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              onClicked: root.arrangeNewSetManually()
+            }
+          }
+
           // ---------- Topology presets ----------
           PanelSeparator {
             visible: root.displays.length > 1
@@ -1905,6 +2063,67 @@ Panel {
                   root.selectedIndex = root.layoutPreview.length + 1
                 }
               }
+            }
+          }
+
+          // ---------- Display Health: read-only until Preview ----------
+          ExpandableSection {
+            width: parent.width
+            title: "DISPLAY HEALTH"
+            summary: root.displayHealth.issues.length ? "REVIEW" : "SNAPSHOT OK"
+            foreground: root.bar.foreground
+            fontFamily: root.bar.fontFamily
+            expanded: root.healthOpen
+            onToggleRequested: root.healthOpen = !root.healthOpen
+            Text {
+              width: parent.width
+              text: root.displayHealth.summary
+              textFormat: Text.PlainText
+              color: root.bar.foreground
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+            Button {
+              width: parent.width
+              text: "Refresh diagnostics"
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              onClicked: root.refresh("manual")
+            }
+            Button {
+              width: parent.width
+              text: "Copy sanitized report"
+              enabled: !healthCopyProc.running
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              onClicked: root.copyHealthReport()
+            }
+            Text {
+              width: parent.width
+              text: root.healthCopyStatus || "Copy excludes display names, identities, profile names and paths. Review before sharing."
+              textFormat: Text.PlainText
+              color: root.bar.foreground
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+            Text {
+              width: parent.width
+              text: "Repair enables every display side by side at advertised modes, clears mirroring and remaps unavailable workspace targets. Keep within 15 seconds or it rolls back. Identity and cable problems need manual review."
+              textFormat: Text.PlainText
+              color: root.bar.foreground
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+            Button {
+              width: parent.width
+              text: "Preview safe repair"
+              enabled: root.displayHealth.repairable && !root.assistanceBusy
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              onClicked: root.applyRecommendedSetup("extend")
             }
           }
 
