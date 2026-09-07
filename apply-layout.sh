@@ -450,6 +450,44 @@ apply_profile_topology() {
   apply_workspace_payload "$workspaces"
 }
 
+# Automatic restoration is a preview, never an implicit Keep. The runtime
+# generation fence survives per-screen widget recreation and Undo/watchdog.
+# Observing a different connected set re-arms it, even when that set is unknown
+# or editing/busy prevents restoration. Skipped generations are not retried.
+auto_restore_layout() {
+  local expected="$1" permission="$2" snapshot generation status store profile monitors previous id
+  snapshot=$(monitor_snapshot) || return 2
+  generation=$(jq -r .hardwareGeneration <<<"$snapshot")
+  [[ $generation == "$expected" ]] || return 0
+  [[ ! -f $runtime_root/auto-generation || $(<"$runtime_root/auto-generation") != "$generation" ]] || return 0
+  printf '%s\n' "$generation" >"$runtime_root/auto-generation"
+  [[ $permission == allow ]] || return 0
+  has_active_transaction && return 0
+  profile_store_load || return 0
+  store=$(<"$(profile_store_file)")
+  status=$(profile_store_status "$store" "$snapshot") || return 2
+  jq -e '.status == "exact" and .legacyConnectorOnly == false and (.matches | length > 0) and all(.matches[]; .status == "exact")' <<<"$status" >/dev/null || return 0
+  profile=$(jq -c --arg id "$(jq -r .profileId <<<"$status")" '.profiles[] | select(.id == $id)' <<<"$store")
+  monitors=$(jq -c .topology.monitors <<<"$profile")
+  topology_matches_snapshot "$monitors" "$snapshot" && return 0
+  validate_proposal "$monitors" "$snapshot" || return 0
+  previous=$(jq -c '[.topology[] | if .enabled == false then {name, enabled:false} else
+    . as $t | (.mode | capture("^(?<w>[0-9]+)x(?<h>[0-9]+)@(?<r>[0-9.]+)$")) as $m
+    | {name:$t.name,x:$t.x,y:$t.y,width:($m.w|tonumber),height:($m.h|tonumber),refreshRate:($m.r|tonumber),scale:$t.scale,transform:$t.transform}
+      + (if $t.mirrorOf then {mirrorOf:$t.mirrorOf} else {} end) end]' <<<"$snapshot") || return 2
+  id="auto-$(date +%s%N)"
+  preview_layout "$id" "$monitors" "$previous" "$(jq -c '.topology.workspaces // {}' <<<"$profile")" topology "$(jq -r '.topology.anchor // ""' <<<"$profile")" "" "" 0 "$generation" || return
+  # Installed omarchy-notification-send supports ONE persisted argv click
+  # action, not action buttons. Use two explicit, independently actionable
+  # entries. Neither dismissing nor opening a notification confirms anything.
+  omarchy notification send -u normal -t 15000 "Display profile restored — Undo" \
+    "Click to undo this preview. It rolls back automatically unless you Keep." \
+    --exec bash "$script_path" restore-undo "$id" >/dev/null 2>&1 || true
+  omarchy notification send -u normal -t 15000 "Display profile restored — Open" \
+    "Open Monitor Studio to review and Keep. The 15-second safety timer is still running." \
+    --exec omarchy shell omarchy.monitor open >/dev/null 2>&1 || true
+}
+
 restore_layout() {
   local snapshot names store status profile_id profile
   has_active_transaction && return 0
@@ -609,6 +647,7 @@ preview_layout() {
   local variant="${7:-}"
   local origin_screen="${8:-}"
   local origin_workspace="${9:-0}"
+  local expected_generation="${10:-}"
   local duration="${LAYOUT_CONFIRM_SECONDS:-15}"
   local transaction_dir="$runtime_root/$transaction_id"
   local snapshot
@@ -633,8 +672,14 @@ preview_layout() {
     echo "A display confirmation is already pending" >&2
     return 3
   fi
-  trap 'cleanup_transaction "$transaction_dir"' RETURN
+  # Expand the path now: by the time a RETURN trap fires, this function's
+  # locals are already gone and "$transaction_dir" would be unbound.
+  trap 'cleanup_transaction '"${transaction_dir@Q}"'' RETURN
   snapshot=$(monitor_snapshot) || return 2
+  if [[ -n $expected_generation && $(jq -r .hardwareGeneration <<<"$snapshot") != "$expected_generation" ]]; then
+    echo "Displays changed before automatic restore; preview not applied" >&2
+    return 7
+  fi
   if ! validate_proposal "$proposed" "$snapshot"; then
     echo "Proposed display layout is not applicable to the current outputs" >&2
     return 7
@@ -669,7 +714,7 @@ preview_layout() {
 
   if [[ ${LAYOUT_WATCHDOG_DISABLED:-0} != 1 ]]; then
     setsid -f bash "$script_path" watchdog "$transaction_id" "$duration" \
-      >/dev/null 2>&1
+      >/dev/null 2>&1 9>&-
   fi
 }
 
@@ -806,7 +851,7 @@ cancel_stale_transaction() {
 command=${1:-}
 
 case "$command" in
-  preview|keep|revert|revert-pending|cancel-stale|watchdog|restore|pending)
+  preview|keep|revert|revert-pending|cancel-stale|watchdog|restore|auto-restore|restore-undo|pending)
     prepare_runtime_root
     ;;
 esac
@@ -816,7 +861,9 @@ case "$command" in
     (( $# >= 5 && $# <= 10 )) || exit 2
     transaction_id=${2:-}
     validate_id "$transaction_id" || exit 2
-    preview_layout "$transaction_id" "$3" "$4" "$5" "${6:-layout}" "${7:-}" "${8:-}" "${9:-}" "${10:-0}"
+    ( flock -x 9
+      preview_layout "$transaction_id" "$3" "$4" "$5" "${6:-layout}" "${7:-}" "${8:-}" "${9:-}" "${10:-0}"
+    ) 9>"$runtime_root/restore.lock"
     ;;
   keep)
     (( $# == 2 || $# == 4 )) || exit 2
@@ -849,6 +896,18 @@ case "$command" in
     [[ $3 =~ ^[0-9]+$ ]] || exit 2
     sleep "$3"
     revert_layout "$transaction_id"
+    ;;
+  restore-undo)
+    (( $# == 2 )) && [[ $2 =~ ^auto-[0-9]+$ ]] || exit 2
+    # History survives notification expiry. A stale Undo must not touch a
+    # later manual transaction or reload after this preview was kept/reverted.
+    [[ -f $runtime_root/$2/proposed.json ]] || exit 0
+    revert_layout "$2"
+    ;;
+  auto-restore)
+    (( $# == 3 )) || exit 2
+    [[ $2 =~ ^[a-f0-9]{64}$ && $3 =~ ^(allow|block)$ ]] || exit 2
+    ( flock -x 9; auto_restore_layout "$2" "$3" ) 9>"$runtime_root/restore.lock"
     ;;
   restore)
     (( $# == 1 )) || exit 2
@@ -902,7 +961,7 @@ case "$command" in
     save_workspace_layout "$2" "$3" "${4:-}"
     ;;
   *)
-    echo "Usage: apply-layout.sh preview ID PROPOSED_JSON PREVIOUS_JSON WORKSPACES_JSON [SCOPE] [ANCHOR] [PRESET] [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] | keep ID [update-profile|fork-profile PROFILE_ID] | revert ID | revert-pending | cancel-stale ID | restore | pending | profiles | profile-action ACTION ID [VALUE] | save-workspaces MONITORS_JSON WORKSPACES_JSON [ANCHOR]" >&2
+    echo "Usage: apply-layout.sh preview ID PROPOSED_JSON PREVIOUS_JSON WORKSPACES_JSON [SCOPE] [ANCHOR] [PRESET] [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] | keep ID [update-profile|fork-profile PROFILE_ID] | revert ID | revert-pending | cancel-stale ID | auto-restore GENERATION allow|block | restore-undo AUTO_ID | restore | pending | profiles | profile-action ACTION ID [VALUE] | save-workspaces MONITORS_JSON WORKSPACES_JSON [ANCHOR]" >&2
     exit 2
     ;;
 esac

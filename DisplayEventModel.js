@@ -76,8 +76,15 @@ function refreshIntent(reason) {
   }
 }
 
+function autoRestorePermission(state) {
+  var s = state || {}
+  return s.dirty || s.dragging || s.editing || s.applying || s.pending
+    || s.profileBusy || s.transitioning ? "block" : "allow"
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
+    autoRestorePermission: autoRestorePermission,
     QUIET_WINDOW_MS: QUIET_WINDOW_MS,
     MAX_WAIT_MS: MAX_WAIT_MS,
     initialState: initialState,

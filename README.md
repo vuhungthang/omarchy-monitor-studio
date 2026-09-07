@@ -39,7 +39,65 @@ its brightness, text-size, mirroring, and display-toggle controls.
 - Identify overlays, read-only Refresh, and transitional/disabled status
 - Internal only, External only, Extend, and compatibility-checked Duplicate
   presets with remembered variants
-- Automatic restoration only for an exact safe connected-set match
+- Settled-hotplug and startup restore previews only for exact, strongly identified connected sets
+- Actionable restore notifications: Undo this preview or Open Monitor Studio
+- Read-only Display Health diagnostics, sanitized report copy, and guarded repair previews
+- New-set recommendations: Extend, Mirror, or Arrange manually
+
+## Next-release assistance and safety
+
+**Automatic restore** waits for a quiet connection window and rechecks the
+connected-set generation in the backend. The single IPC-owning panel also polls
+every five seconds while closed to discover events not represented by the
+Quickshell screen list (including disabled outputs). Only exact matches with
+strong identity evidence qualify; moved, weak, ambiguous, connector-only legacy
+and unknown sets never auto-apply. An already matching topology is a no-op.
+
+Restoration uses the existing 15-second preview and watchdog, not an implicit
+Keep. An attempted or skipped generation is fenced in private runtime state,
+so Undo, timeout and widget recreation do not cause restore loops. A genuinely
+observed different set re-arms restoration. Editing, dragging, pending or busy
+transactions, Display Health, and explicit read-only refresh suppress that
+observation rather than retrying after the user finishes editing. Edit guards
+are shared between per-screen instances in the shell engine.
+
+The installed Omarchy notification API (`omarchy notification send --exec`)
+supports **one click action per notification**, not two labeled action buttons.
+Monitor Studio therefore sends two short-lived entries: **Undo** (bound to the
+specific preview ID) and **Open** (opens the panel). Opening, dismissing, missing
+or silencing either entry never confirms the preview. A stale Undo in notification
+history cannot revert a later transaction. The overlay/watchdog remain the safety
+path if notifications are unavailable.
+
+**Display Health** is a read-only snapshot check for unsupported/missing advertised
+modes, scale geometry, overlaps, disabled displays, broken mirror sources, profile
+identity uncertainty and unavailable workspace targets. Disabled displays can be
+intentional; these are review findings, not proof of broken hardware. **Copy
+sanitized report** uses `wl-copy` and a numeric allowlist: it excludes display
+names, serial/EDID identity, profile IDs/names, filesystem paths and raw errors.
+Review even sanitized reports before sharing. It does not probe link bandwidth,
+read kernel logs, benchmark the GPU or guarantee that a cable is healthy.
+
+**Preview safe repair** explicitly enables all connected displays side by side,
+clears mirroring, uses advertised modes and remaps unavailable workspace targets
+to the anchor. It never rewrites user configuration, identifies ambiguous
+hardware, or silently saves changes. The normal backend validation and
+Keep/Revert transaction can reject a repair; missing mode data disables it.
+
+For a **new connected set**, choose **Recommended Extend**, **Mirror**, or
+**Arrange manually**. Extend chooses the first advertised resolution with the
+offered refresh nearest 60 Hz, retains valid scale/rotation and enables all
+outputs. Mirror requires a mode advertised by every output, uses scale 1 and
+landscape, and can stretch unlike aspect ratios. No PPI, projector, cable or
+device-class heuristics are used. These recommendations do not replace saved
+profile variants and apply only after an explicit click and Keep. Arrange manually
+dismisses the suggestion for this panel instance/set and opens the existing editor
+(or connected-display controls when fewer than two outputs are enabled).
+
+Limits: physical docking, mixed-GPU and notification interaction still require
+hardware acceptance testing; a disconnect/reconnect entirely between observations
+cannot re-arm the generation fence. Legacy `restore` remains a compatibility CLI
+for older callers; the panel now exclusively uses guarded `auto-restore`.
 
 ## Install
 
@@ -66,8 +124,9 @@ source and bar placement.
    alternatively choose a topology preset.
 4. Review the compatibility summary before duplicating unlike panels.
 5. Select **Apply** to preview staged changes. Presets preview immediately.
-6. Select **Keep** within 15 seconds. Select **Revert**, close the panel, or
-   wait for the timer to restore the previous live layout.
+6. Select **Keep** within 15 seconds. Select **Revert** or wait for the timer
+   to restore the previous live layout. Closing the compact panel does not
+   confirm or cancel the transaction; its overlay and watchdog remain active.
 
 If a preview makes the panel unreachable, invoke the independent shell IPC
 from a terminal or launcher:
