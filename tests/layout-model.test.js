@@ -522,8 +522,22 @@ function display(overrides) {
     scope: "settings",
     remainingSeconds: 12,
     originScreen: "DP-1",
-    originWorkspace: 5
+    originWorkspace: 5,
+    profileId: ""
   })
+  assert.deepEqual(Model.parsePendingDisplayTransaction(
+    '{"id":"profile-123","scope":"topology","remainingSeconds":9,"originScreen":"","originWorkspace":0,"profileId":"work"}'
+  ), {
+    id: "profile-123",
+    scope: "topology",
+    remainingSeconds: 9,
+    originScreen: "",
+    originWorkspace: 0,
+    profileId: "work"
+  })
+  assert.equal(Model.parsePendingDisplayTransaction(
+    '{"id":"profile-123","scope":"topology","remainingSeconds":9,"profileId":"bad/id"}'
+  ), null)
   assert.equal(Model.parsePendingDisplayTransaction('{}'), null)
   assert.equal(Model.parsePendingDisplayTransaction(
     '{"id":"bad/id","scope":"layout","remainingSeconds":12}'
@@ -576,6 +590,61 @@ function display(overrides) {
     confirmationPending: false,
     applying: true
   }), false)
+}
+
+{
+  const profile = {
+    id: "work",
+    topology: {
+      monitors: [
+        { name: "DP-1", enabled: true, width: 2560, height: 1440, refreshRate: 60,
+          scale: 1.5, transform: 1, x: 0, y: 0 },
+        { name: "eDP-1", enabled: false }
+      ],
+      workspaces: { "1": "DP-1", "4": "eDP-1" }
+    }
+  }
+  const summary = Model.profileChangeSummary(profile, [
+    display({ name: "DP-1", width: 1920, height: 1080, refreshRate: 59.95,
+              scale: 1, transform: 0, x: 100, y: 0 }),
+    display({ name: "eDP-1", width: 2880, height: 1800, scale: 2, x: 1920, y: 0 })
+  ], { "1": "eDP-1", "4": "eDP-1" })
+
+  assert.equal(summary.changed, true)
+  assert.deepEqual(summary.changes.map(function(change) { return change.name }), ["DP-1", "eDP-1"])
+  assert.ok(summary.changes[0].changes.some(function(value) { return value.indexOf("2560×1440@60 Hz") === 0 }))
+  assert.ok(summary.changes[0].changes.some(function(value) { return value === "scale 1.5 (was 1)" }))
+  assert.ok(summary.changes[0].changes.some(function(value) { return value === "rotate 90° (was 0°)" }))
+  assert.ok(summary.changes[0].changes.some(function(value) { return value === "position 0,0 (was 100,0)" }))
+  assert.deepEqual(summary.changes[1].changes, ["turn off"])
+  assert.deepEqual(summary.workspaceChanges, [
+    { workspace: 1, from: "eDP-1", to: "DP-1" }
+  ])
+  assert.equal(Model.transformLabel(3), "270°")
+
+  const unchanged = Model.profileChangeSummary(profile, [
+    display({ name: "DP-1", width: 2560, height: 1440, refreshRate: 60,
+              scale: 1.5, transform: 1, x: 0, y: 0 }),
+    display({ name: "eDP-1", enabled: false, width: 2880, height: 1800, scale: 2 })
+  ], { "1": "DP-1", "4": "eDP-1" })
+  assert.equal(unchanged.changed, false)
+  assert.deepEqual(unchanged.changes, [])
+  assert.deepEqual(unchanged.workspaceChanges, [])
+
+  // QML hands nested JSON arrays back as QVariantList-like values, where
+  // Array.isArray is false. Length/index access must still work.
+  const arrayLike = {
+    topology: {
+      monitors: { 0: profile.topology.monitors[0], length: 1 },
+      workspaces: profile.topology.workspaces
+    }
+  }
+  const arrayLikeSummary = Model.profileChangeSummary(arrayLike, [
+    display({ name: "DP-1", width: 1920, height: 1080, refreshRate: 59.95,
+              scale: 1, transform: 0, x: 100, y: 0 })
+  ], { "1": "eDP-1", "4": "eDP-1" })
+  assert.equal(arrayLikeSummary.changed, true)
+  assert.equal(arrayLikeSummary.changes[0].name, "DP-1")
 }
 
 console.log("layout model tests passed")

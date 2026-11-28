@@ -26,6 +26,44 @@ profile_store_status() {
   node "$(profile_store_matcher)" profile-status "$1" "$2"
 }
 
+profile_store_statuses() {
+  node "$(profile_store_matcher)" profile-statuses "$1" "$2"
+}
+
+# Shape used by the panel: every profile carries its own compatibility result
+# and saved topology so a preview summary can be built without another call.
+profile_store_view() {
+  local store="$1" snapshot="$2" statuses
+  statuses=$(profile_store_statuses "$store" "$snapshot") || return 1
+  jq -cn --argjson store "$store" --argjson statuses "$statuses" '
+    ([$store.profiles[] | select(.id == $store.activeProfileId)][0]) as $active
+    | {
+        activeProfileId: $store.activeProfileId,
+        activeAnchor: (($active.topology.anchor) // ""),
+        activeVariants: (($active.topology.variants) // {}),
+        profiles: [
+          $store.profiles[] as $profile
+          | ([$statuses[] | select(.id == $profile.id)][0]
+             // {status: "new", profileId: $profile.id, legacyConnectorOnly: false,
+                 matches: [], unmatchedSavedNames: []}) as $status
+          | {
+              id: $profile.id,
+              name: $profile.name,
+              connectedSet: $profile.connectedSet,
+              topology: ($profile.topology // {}),
+              previewStatus: {
+                status: ($status.status // "new"),
+                profileId: ($status.profileId // $profile.id),
+                legacyConnectorOnly: ($status.legacyConnectorOnly == true),
+                matches: ($status.matches // []),
+                unmatchedSavedNames: ($status.unmatchedSavedNames // [])
+              }
+            }
+        ]
+      }
+  '
+}
+
 profile_store_load() {
   local file
   file=$(profile_store_file)

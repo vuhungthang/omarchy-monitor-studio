@@ -137,8 +137,9 @@ Panel {
   property string dismissedSetupGeneration: ""
   readonly property bool setupSuggested: root.profileMatch.status === "new"
     && root.displays.length > 0 && !root.displayTransitioning
-    && root.healthSnapshot.hardwareGeneration
-    && root.dismissedSetupGeneration !== root.healthSnapshot.hardwareGeneration
+    && String(root.healthSnapshot.hardwareGeneration || "") !== ""
+    && root.dismissedSetupGeneration
+      !== String(root.healthSnapshot.hardwareGeneration || "")
   readonly property var recommendedExtend: Studio.recommendedSetup(root.displays, "extend", Topology)
   readonly property var recommendedMirror: Studio.recommendedSetup(root.displays, "mirror", Topology)
   readonly property bool assistanceBusy: root.layoutApplying || root.layoutConfirmationPending
@@ -163,6 +164,7 @@ Panel {
   property bool profileSectionOpen: false
   property bool profileActionBusy: false
   property string pendingProfileDeleteId: ""
+  property string profilePreviewId: ""
   readonly property var displayConfirmationPolicy:
     Model.displayConfirmationPolicy(profileMatch)
   readonly property real layoutPadding: Style.space(10)
@@ -663,6 +665,25 @@ Panel {
     profileActionProc.running = true
   }
 
+  function previewProfile(profileId) {
+    if (!profileId || root.profileActionBusy || root.layoutApplying
+        || root.layoutConfirmationPending || root.displayTransitioning) return
+    if (root.layoutDirty) {
+      root.layoutError = "Apply or discard your staged display changes before previewing a profile."
+      return
+    }
+    var screenName = panel.screen
+      ? String(panel.screen.name || "") : String(root.focusedMonitor || "")
+    var workspace = root.activeWorkspaceForScreen(screenName)
+    root.profilePreviewId = String(profileId)
+    root.profileActionBusy = true
+    root.layoutError = ""
+    profilePreviewProc.command = ["bash", root.pluginScript("apply-layout.sh"),
+      "profile-preview", String(profileId), screenName, String(workspace),
+      JSON.stringify(root.workspaceAssignmentsActual)]
+    profilePreviewProc.running = true
+  }
+
   function requestProfileDelete(profileId) {
     root.pendingProfileDeleteId = profileId
     profileDeleteDialog.opened = true
@@ -928,6 +949,7 @@ Panel {
       root.layoutError = "Could not build valid display settings"
       return
     }
+    root.profilePreviewId = ""
     var anchor = Topology.validAnchor(proposed, root.anchorDisplayName)
     proposed = Topology.relativeToAnchor(proposed, anchor)
     root.anchorDisplayName = anchor
@@ -990,6 +1012,7 @@ Panel {
     if (!pending) return false
     root.layoutTransactionId = pending.id
     root.layoutTransactionScope = pending.scope
+    root.profilePreviewId = String(pending.profileId || "")
     root.confirmationScreenName = pending.originScreen
     root.confirmationWorkspaceId = pending.originWorkspace
     root.layoutConfirmationSeconds = pending.remainingSeconds
@@ -1046,6 +1069,8 @@ Panel {
                                "keep", root.layoutTransactionId]
     if (profileChoice && profileId)
       layoutApplyProc.command.push(profileChoice, profileId)
+    else if (root.profilePreviewId)
+      layoutApplyProc.command.push("update-profile", root.profilePreviewId)
     layoutApplyProc.running = true
   }
 
@@ -1336,6 +1361,7 @@ Panel {
       root.layoutConfirmationPending = false
       root.layoutConfirmationSeconds = 0
       root.layoutTransactionId = ""
+      root.profilePreviewId = ""
       root.confirmationScreenName = ""
       root.confirmationWorkspaceId = 0
       layoutConfirmationTimer.stop()
@@ -1412,6 +1438,7 @@ Panel {
           root.layoutConfirmationSeconds = 0
           root.layoutTransactionId = ""
           root.layoutTransactionScope = ""
+          root.profilePreviewId = ""
           root.confirmationScreenName = ""
           root.confirmationWorkspaceId = 0
           layoutConfirmationTimer.stop()
@@ -1435,6 +1462,7 @@ Panel {
           }
           root.layoutTransactionId = ""
           root.layoutTransactionScope = ""
+          root.profilePreviewId = ""
           root.confirmationScreenName = ""
           root.confirmationWorkspaceId = 0
         }
@@ -1471,6 +1499,33 @@ Panel {
         root.layoutError = message || "Could not update display profile"
       }
       root.refresh()
+    }
+  }
+
+  Process {
+    id: profilePreviewProc
+    stdout: StdioCollector { id: profilePreviewOutput; waitForEnd: true }
+    stderr: StdioCollector { id: profilePreviewError; waitForEnd: true }
+    onExited: function(exitCode) {
+      root.profileActionBusy = false
+      if (exitCode === 0) {
+        var result = null
+        try { result = JSON.parse(String(profilePreviewOutput.text || "{}")) } catch (e) {}
+        if (result && result.status === "preview" && result.transactionId) {
+          root.profileSectionOpen = false
+          if (root.opened) Qt.callLater(root.close)
+          root.refresh("manual")
+        } else {
+          root.profilePreviewId = ""
+          root.layoutError = "This profile already matches the current layout."
+          root.refresh()
+        }
+      } else {
+        root.profilePreviewId = ""
+        var message = String(profilePreviewError.text || "").trim()
+        root.layoutError = message || "Could not preview this display profile"
+        root.refresh()
+      }
     }
   }
 
@@ -2148,6 +2203,8 @@ Panel {
             anchorOptions: root.anchorOptions
             anchorDisplayName: root.anchorDisplayName
             match: root.profileMatch
+            displays: root.displays
+            workspaceAssignments: root.workspaceAssignmentsActual
             busy: root.profileActionBusy
             confirmationPending: root.layoutConfirmationPending
             foreground: root.bar.foreground
@@ -2155,6 +2212,7 @@ Panel {
             expanded: root.profileSectionOpen
             onToggleRequested: root.profileSectionOpen = !root.profileSectionOpen
             onSelectRequested: function(id) { root.runProfileAction("select", id) }
+            onPreviewRequested: function(id) { root.previewProfile(id) }
             onRenameRequested: function(id, name) { root.runProfileAction("rename", id, name) }
             onDuplicateRequested: function(id, name) { root.runProfileAction("duplicate", id, name) }
             onDeleteRequested: function(id) { root.requestProfileDelete(id) }

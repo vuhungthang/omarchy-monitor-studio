@@ -35,6 +35,8 @@ its brightness, text-size, mirroring, and display-toggle controls.
 - Workspace 1–10 assignment, with workspace 10 displayed as `0`
 - A 15-second Apply/Keep/Revert preview before display changes are saved
 - Identity-aware connected-set profiles with explicit match confidence
+- Saved-profile switching with a change summary and the same 15-second
+  Keep/Revert preview
 - Persistent anchor displays and signed coordinates
 - Identify overlays, read-only Refresh, and transitional/disabled status
 - Internal only, External only, Extend, and compatibility-checked Duplicate
@@ -124,7 +126,12 @@ source and bar placement.
    alternatively choose a topology preset.
 4. Review the compatibility summary before duplicating unlike panels.
 5. Select **Apply** to preview staged changes. Presets preview immediately.
-6. Select **Keep** within 15 seconds. Select **Revert** or wait for the timer
+6. To switch between saved setups such as Work and Gaming, open **Profiles**,
+   select the monitor icon on a compatible profile, review the listed changes,
+   then choose **Preview on screen**. **Keep** updates that profile and makes it
+   the reconnect preference; **Revert** or the timer restores the previous live
+   layout and leaves the previous preference alone.
+7. Select **Keep** within 15 seconds. Select **Revert** or wait for the timer
    to restore the previous live layout. Closing the compact panel does not
    confirm or cancel the transaction; its overlay and watchdog remain active.
 
@@ -155,8 +162,16 @@ monitor that moved connectors must be explicitly updated or saved as a new
 profile. Weak or ambiguous matches never overwrite a profile; use **Identify**
 and verify connector assignments first.
 
-Naming, selecting, and duplicating profiles do not apply a topology. Deleting
-a profile requires confirmation and does not alter the live desktop.
+Naming, selecting, and duplicating profiles do not apply a topology. **Preview
+layout** on a profile applies its saved monitors, modes, scale, rotation,
+position, and workspace targets through the normal Keep/Revert transaction. The
+first release requires an exact, strongly identified connected set; moved, weak,
+ambiguous, connector-only legacy, and unknown sets stay disabled with the reason
+shown in the tooltip. The summary lists what will change before anything is
+applied. Re-previewing an already matching layout records the preference without
+touching the compositor. Deleting a profile requires confirmation and does not
+alter the live desktop. See [saved-profile preview](docs/profile-preview.md) for
+screenshots and the verification steps.
 
 ## Persistence and recovery
 

@@ -223,11 +223,27 @@ function profileStatus(store, snapshot) {
         matches: [], unmatchedSavedNames: [] }
 }
 
+// Evaluate every saved profile against the same snapshot so callers can list
+// which profiles are safe to preview without guessing from connector names.
+function profileStatuses(store, snapshot) {
+  var profiles = store && Array.isArray(store.profiles) ? store.profiles.slice() : []
+  return profiles.map(function(profile) {
+    var single = {
+      schemaVersion: store.schemaVersion,
+      activeProfileId: text(profile.id),
+      profiles: [profile]
+    }
+    return Object.assign({ id: text(profile.id), name: text(profile.name) },
+      profileStatus(single, snapshot))
+  })
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     identitiesFromSnapshot: identitiesFromSnapshot,
     matchIdentities: matchIdentities,
-    profileStatus: profileStatus
+    profileStatus: profileStatus,
+    profileStatuses: profileStatuses
   }
 
   if (require.main === module) {
@@ -237,6 +253,9 @@ if (typeof module !== "undefined") {
         process.stdout.write(JSON.stringify(identitiesFromSnapshot(JSON.parse(process.argv[3]))) + "\n")
       else if (command === "profile-status")
         process.stdout.write(JSON.stringify(profileStatus(
+          JSON.parse(process.argv[3]), JSON.parse(process.argv[4]))) + "\n")
+      else if (command === "profile-statuses")
+        process.stdout.write(JSON.stringify(profileStatuses(
           JSON.parse(process.argv[3]), JSON.parse(process.argv[4]))) + "\n")
       else process.exitCode = 2
     } catch (error) {

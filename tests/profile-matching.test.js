@@ -97,4 +97,40 @@ const forward = Matcher.matchIdentities(savedTwins, currentTwins)
 const reverse = Matcher.matchIdentities(savedTwins.slice().reverse(), currentTwins.slice().reverse())
 assert.deepEqual(reverse, forward)
 
+// Every profile is evaluated independently so the panel can show which saved
+// layouts are safe to preview.
+const statusSnapshot = {
+  connectors: [
+    { name: "DP-1", sysfsPath: "/sys/card0-DP-1", instance: 1, transport: "displayport" },
+    { name: "eDP-1", sysfsPath: "/sys/card0-eDP-1", instance: 1, transport: "internal" }
+  ],
+  monitors: [
+    { name: "DP-1", serial: "SERIAL-A", serialTrusted: true },
+    { name: "eDP-1", serial: "SERIAL-B", serialTrusted: true }
+  ],
+  topology: [{ name: "DP-1" }, { name: "eDP-1" }]
+}
+const statuses = Matcher.profileStatuses({
+  schemaVersion: 2,
+  activeProfileId: "desk",
+  profiles: [
+    { id: "desk", name: "Desk", matchPolicy: { identities: [
+      identity({ name: "DP-1", sysfsPath: "/sys/card0-DP-1",
+        serial: "SERIAL-A", serialTrusted: true }),
+      identity({ name: "eDP-1", sysfsPath: "/sys/card0-eDP-1",
+        serial: "SERIAL-B", serialTrusted: true })
+    ] } },
+    { id: "travel", name: "Travel", matchPolicy: { identities: [
+      identity({ name: "DP-9", sysfsPath: "/sys/card0-DP-9",
+        serial: "SERIAL-C", serialTrusted: true })
+    ] } },
+    { id: "legacy", name: "Legacy", connectedSet: ["DP-1", "eDP-1"], matchPolicy: {} }
+  ]
+}, statusSnapshot)
+assert.deepEqual(statuses.map(value => [value.id, value.status, value.legacyConnectorOnly]), [
+  ["desk", "exact", false],
+  ["travel", "new", false],
+  ["legacy", "exact", true]
+])
+
 console.log("profile matching tests passed")

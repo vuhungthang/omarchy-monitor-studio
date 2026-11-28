@@ -68,13 +68,8 @@ bash "$script_dir/apply-layout.sh" pending 2>/dev/null || printf '%s\n' '{}'
 snapshot=$(monitor_snapshot "$monitors_json" 2>/dev/null) || snapshot='{}'
 printf '%s\n' "$snapshot"
 if profile_store_load && status=$(profile_store_status "$(<"$(profile_store_file)")" "$snapshot" 2>/dev/null); then
-  jq -cn --argjson store "$(<"$(profile_store_file)")" --argjson match "$status" '
-    {activeProfileId: $store.activeProfileId,
-     activeAnchor: ([ $store.profiles[]
-       | select(.id == $store.activeProfileId) | .topology.anchor // "" ][0] // ""),
-     activeVariants: ([ $store.profiles[]
-       | select(.id == $store.activeProfileId) | .topology.variants // {} ][0] // {}),
-     profiles: [$store.profiles[] | {id, name, connectedSet}], match: $match}'
+  profile_store_view "$(<"$(profile_store_file)")" "$snapshot" \
+    | jq -c --argjson match "$status" '. + {match: $match}'
 else
   printf '%s\n' '{"activeProfileId":"","activeAnchor":"","activeVariants":{},"profiles":[],"match":{"status":"new","profileId":"","matches":[]}}'
 fi

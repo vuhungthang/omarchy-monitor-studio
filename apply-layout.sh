@@ -450,6 +450,15 @@ apply_profile_topology() {
   apply_workspace_payload "$workspaces"
 }
 
+# Turn a normalized snapshot into the payload shape used for previews and
+# persisted profiles, preserving disabled outputs.
+snapshot_payload() {
+  jq -c '[.topology[] | if .enabled == false then {name, enabled:false} else
+    . as $t | (.mode | capture("^(?<w>[0-9]+)x(?<h>[0-9]+)@(?<r>[0-9.]+)$")) as $m
+    | {name:$t.name,x:$t.x,y:$t.y,width:($m.w|tonumber),height:($m.h|tonumber),refreshRate:($m.r|tonumber),scale:$t.scale,transform:$t.transform}
+      + (if $t.mirrorOf then {mirrorOf:$t.mirrorOf} else {} end) end]' <<<"$1"
+}
+
 # Automatic restoration is a preview, never an implicit Keep. The runtime
 # generation fence survives per-screen widget recreation and Undo/watchdog.
 # Observing a different connected set re-arms it, even when that set is unknown
@@ -471,10 +480,7 @@ auto_restore_layout() {
   monitors=$(jq -c .topology.monitors <<<"$profile")
   topology_matches_snapshot "$monitors" "$snapshot" && return 0
   validate_proposal "$monitors" "$snapshot" || return 0
-  previous=$(jq -c '[.topology[] | if .enabled == false then {name, enabled:false} else
-    . as $t | (.mode | capture("^(?<w>[0-9]+)x(?<h>[0-9]+)@(?<r>[0-9.]+)$")) as $m
-    | {name:$t.name,x:$t.x,y:$t.y,width:($m.w|tonumber),height:($m.h|tonumber),refreshRate:($m.r|tonumber),scale:$t.scale,transform:$t.transform}
-      + (if $t.mirrorOf then {mirrorOf:$t.mirrorOf} else {} end) end]' <<<"$snapshot") || return 2
+  previous=$(snapshot_payload "$snapshot") || return 2
   id="auto-$(date +%s%N)"
   preview_layout "$id" "$monitors" "$previous" "$(jq -c '.topology.workspaces // {}' <<<"$profile")" topology "$(jq -r '.topology.anchor // ""' <<<"$profile")" "" "" 0 "$generation" || return
   # Installed omarchy-notification-send supports ONE persisted argv click
@@ -486,6 +492,80 @@ auto_restore_layout() {
   omarchy notification send -u normal -t 15000 "Display profile restored — Open" \
     "Open Monitor Studio to review and Keep. The 15-second safety timer is still running." \
     --exec omarchy shell omarchy.monitor open >/dev/null 2>&1 || true
+}
+
+# Explicitly preview a saved profile through the same 15-second transaction as
+# an edited layout. Only an exact, strongly identified connected set qualifies;
+# moved, weak, ambiguous, connector-only and unknown sets stay out.
+# Prints {"status":"preview","transactionId":...} or {"status":"noop"}.
+profile_preview_layout() {
+  local id="$1" origin_screen="${2:-}" origin_workspace="${3:-0}"
+  local current_workspaces="${4:-}" store profile snapshot filtered status
+  local monitors workspaces anchor previous transaction_id reason
+
+  [[ -z $origin_screen || $origin_screen =~ ^[A-Za-z0-9._:-]+$ ]] || return 2
+  [[ $origin_workspace =~ ^[0-9]+$ ]] || return 2
+  [[ -z $current_workspaces ]] || validate_workspace_payload "$current_workspaces" || return 2
+
+  if [[ ! -e $(profile_store_file) ]]; then
+    echo "No saved display profiles yet" >&2
+    return 3
+  fi
+  profile_store_load || {
+    echo "Saved display profile store is unreadable; nothing was applied" >&2
+    return 3
+  }
+  store=$(<"$(profile_store_file)")
+  profile=$(profile_store_has_id "$store" "$id" \
+    && jq -c --arg id "$id" '.profiles[] | select(.id == $id)' <<<"$store") \
+    || profile=""
+  if [[ -z $profile ]]; then
+    echo "Selected display profile does not exist" >&2
+    return 2
+  fi
+  snapshot=$(monitor_snapshot) || return 2
+  filtered=$(jq -c --arg id "$id" '
+    {schemaVersion, activeProfileId: $id,
+     profiles: [.profiles[] | select(.id == $id)]}
+  ' <<<"$store")
+  status=$(profile_store_status "$filtered" "$snapshot") || return 1
+  if [[ $(jq -r '.legacyConnectorOnly' <<<"$status") == true ]]; then
+    echo "This profile predates display identity tracking. Save it again from the current displays before previewing." >&2
+    return 7
+  fi
+  reason=$(jq -r '.status' <<<"$status")
+  if [[ $reason != exact ]]; then
+    echo "This profile is a ${reason} match, not an exact match for the connected displays. Preview requires an exact, strongly identified display set." >&2
+    return 7
+  fi
+
+  monitors=$(jq -c '.topology.monitors' <<<"$profile")
+  workspaces=$(jq -c '.topology.workspaces // {}' <<<"$profile")
+  anchor=$(jq -r '.topology.anchor // ""' <<<"$profile")
+  validate_payload "$monitors" && validate_workspace_payload "$workspaces" || {
+    echo "Invalid saved display profile" >&2
+    return 2
+  }
+
+  if topology_matches_snapshot "$monitors" "$snapshot" \
+      && [[ -z $current_workspaces || $workspaces == '{}' \
+            || $(jq -en --argjson a "$workspaces" --argjson b "$current_workspaces" \
+                 '$a == $b') == true ]]; then
+    profile_store_select "$id" || return 1
+    printf '%s\n' '{"status":"noop"}'
+    return 0
+  fi
+
+  validate_proposal "$monitors" "$snapshot" || {
+    echo "This profile uses a mode or output that is not available right now" >&2
+    return 7
+  }
+  previous=$(snapshot_payload "$snapshot") || return 2
+  transaction_id="profile-$(date +%s%N)"
+  preview_layout "$transaction_id" "$monitors" "$previous" "$workspaces" \
+    topology "$anchor" "" "$origin_screen" "$origin_workspace" || return
+  printf '%s\n' "$id" >"$runtime_root/$transaction_id/profile-id"
+  printf '{"status":"preview","transactionId":"%s"}\n' "$transaction_id"
 }
 
 restore_layout() {
@@ -541,7 +621,7 @@ cleanup_transaction() {
     "$transaction_dir/workspaces.json" "$transaction_dir/expires-at" \
     "$transaction_dir/scope" "$transaction_dir/version" "$transaction_dir/anchor.json" \
     "$transaction_dir/variant.json" "$transaction_dir/origin-screen" \
-    "$transaction_dir/origin-workspace" \
+    "$transaction_dir/origin-workspace" "$transaction_dir/profile-id" \
     "$transaction_dir/base-hardware-generation" "$transaction_dir/base-snapshot-generation"
   rmdir "$transaction_dir/claim" 2>/dev/null || true
   rmdir "$transaction_dir" 2>/dev/null || true
@@ -599,7 +679,9 @@ has_pending_transaction() {
 
 pending_transaction() {
   local transaction_dir transaction_id expires_at scope origin_workspace now remaining
+  local profile_id
   local best_id="" best_scope="" best_origin_screen="" best_origin_workspace=0 best_expiry=0
+  local best_profile_id=""
 
   now=$(date +%s)
   for transaction_dir in "$runtime_root"/*; do
@@ -616,6 +698,9 @@ pending_transaction() {
     origin_workspace=$(cat "$transaction_dir/origin-workspace" 2>/dev/null || printf '0')
     [[ $origin_workspace =~ ^[0-9]+$ ]] || origin_workspace=0
     best_origin_workspace=$origin_workspace
+    profile_id=$(cat "$transaction_dir/profile-id" 2>/dev/null || true)
+    validate_id "$profile_id" || profile_id=""
+    best_profile_id=$profile_id
     best_expiry=$expires_at
   done
 
@@ -626,11 +711,12 @@ pending_transaction() {
 
   remaining=$((best_expiry - now))
   jq -cn --arg id "$best_id" --arg scope "$best_scope" \
-    --arg originScreen "$best_origin_screen" \
+    --arg originScreen "$best_origin_screen" --arg profileId "$best_profile_id" \
     --argjson originWorkspace "$best_origin_workspace" \
     --argjson remainingSeconds "$remaining" \
     '{id: $id, scope: $scope, remainingSeconds: $remainingSeconds,
-      originScreen: $originScreen, originWorkspace: $originWorkspace}'
+      originScreen: $originScreen, originWorkspace: $originWorkspace,
+      profileId: $profileId}'
 }
 
 claim_transaction() {
@@ -851,7 +937,7 @@ cancel_stale_transaction() {
 command=${1:-}
 
 case "$command" in
-  preview|keep|revert|revert-pending|cancel-stale|watchdog|restore|auto-restore|restore-undo|pending)
+  preview|keep|revert|revert-pending|cancel-stale|watchdog|restore|auto-restore|restore-undo|pending|profile-preview)
     prepare_runtime_root
     ;;
 esac
@@ -917,6 +1003,14 @@ case "$command" in
     (( $# == 1 )) || exit 2
     pending_transaction
     ;;
+  profile-preview)
+    (( $# >= 2 && $# <= 5 )) || exit 2
+    profile_id=${2:-}
+    validate_id "$profile_id" || exit 2
+    ( flock -x 9
+      profile_preview_layout "$profile_id" "${3:-}" "${4:-0}" "${5:-}"
+    ) 9>"$runtime_root/restore.lock"
+    ;;
   profile-status)
     (( $# == 1 )) || exit 2
     snapshot=$(monitor_snapshot) || exit 2
@@ -931,14 +1025,10 @@ case "$command" in
     snapshot=$(monitor_snapshot) || exit 2
     if profile_store_load; then
       store=$(<"$(profile_store_file)")
-      status=$(profile_store_status "$store" "$snapshot") || exit 2
-      jq -cn --argjson store "$store" --argjson match "$status" '
-        {activeProfileId: $store.activeProfileId,
-         activeAnchor: ([ $store.profiles[]
-           | select(.id == $store.activeProfileId) | .topology.anchor // "" ][0] // ""),
-         activeVariants: ([ $store.profiles[]
-           | select(.id == $store.activeProfileId) | .topology.variants // {} ][0] // {}),
-         profiles: [$store.profiles[] | {id, name, connectedSet}], match: $match}'
+      view=$(profile_store_view "$store" "$snapshot") || exit 2
+      jq -cn --argjson view "$view" \
+        --argjson match "$(profile_store_status "$store" "$snapshot")" \
+        '$view + {match: $match}'
     else
       printf '%s\n' '{"activeProfileId":"","activeAnchor":"","activeVariants":{},"profiles":[],"match":{"status":"new","profileId":"","matches":[]}}'
     fi
@@ -961,7 +1051,7 @@ case "$command" in
     save_workspace_layout "$2" "$3" "${4:-}"
     ;;
   *)
-    echo "Usage: apply-layout.sh preview ID PROPOSED_JSON PREVIOUS_JSON WORKSPACES_JSON [SCOPE] [ANCHOR] [PRESET] [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] | keep ID [update-profile|fork-profile PROFILE_ID] | revert ID | revert-pending | cancel-stale ID | auto-restore GENERATION allow|block | restore-undo AUTO_ID | restore | pending | profiles | profile-action ACTION ID [VALUE] | save-workspaces MONITORS_JSON WORKSPACES_JSON [ANCHOR]" >&2
+    echo "Usage: apply-layout.sh preview ID PROPOSED_JSON PREVIOUS_JSON WORKSPACES_JSON [SCOPE] [ANCHOR] [PRESET] [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] | keep ID [update-profile|fork-profile PROFILE_ID] | revert ID | revert-pending | cancel-stale ID | auto-restore GENERATION allow|block | restore-undo AUTO_ID | restore | pending | profiles | profile-preview ID [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] [CURRENT_WORKSPACES_JSON] | profile-action ACTION ID [VALUE] | save-workspaces MONITORS_JSON WORKSPACES_JSON [ANCHOR]" >&2
     exit 2
     ;;
 esac

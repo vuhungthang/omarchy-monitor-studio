@@ -6,6 +6,11 @@ All notable user-visible changes to Monitor Studio will be documented here.
 
 ### Added
 
+- Saved-profile **Preview layout**: a per-profile change summary and explicit
+  preview through the existing Keep/Revert transaction. Keep updates the
+  selected profile and reconnect preference; Revert and timeout restore the
+  previous live layout without changing that preference. Only exact, strongly
+  identified connected sets are eligible; an already matching layout is a no-op.
 - Exact trusted connected-set restore after settled hotplug and startup through
   the normal 15-second preview/watchdog, with per-generation loop suppression
   and cross-panel editing guards. Connector-only legacy matches are excluded.

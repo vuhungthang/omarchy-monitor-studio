@@ -567,11 +567,13 @@ function parsePendingDisplayTransaction(raw) {
   var scope = String(value.scope || "")
   var originScreen = String(value.originScreen || "")
   var originWorkspace = Math.floor(Number(value.originWorkspace || 0))
+  var profileId = String(value.profileId || "")
   var remaining = Math.floor(Number(value.remainingSeconds))
   if (!/^[A-Za-z0-9._-]+$/.test(id)
       || (scope !== "layout" && scope !== "settings" && scope !== "topology")
       || (originScreen !== "" && !/^[A-Za-z0-9._:-]+$/.test(originScreen))
       || !isFinite(originWorkspace) || originWorkspace < 0
+      || (profileId !== "" && !/^[A-Za-z0-9._-]+$/.test(profileId))
       || !isFinite(remaining) || remaining < 1) return null
 
   return {
@@ -579,7 +581,8 @@ function parsePendingDisplayTransaction(raw) {
     scope: scope,
     remainingSeconds: remaining,
     originScreen: originScreen,
-    originWorkspace: originWorkspace
+    originWorkspace: originWorkspace,
+    profileId: profileId
   }
 }
 
@@ -696,6 +699,93 @@ function workspaceAssignmentsEqual(left, right) {
   return true
 }
 
+function transformLabel(value) {
+  var transform = Number(value)
+  var labels = {
+    0: "0°", 1: "90°", 2: "180°", 3: "270°",
+    4: "0° flipped", 5: "90° flipped", 6: "180° flipped", 7: "270° flipped"
+  }
+  return labels[transform] !== undefined ? labels[transform] : String(value)
+}
+
+function profileChangeSummary(profile, displays, workspaces) {
+  var topology = (profile && profile.topology) || {}
+  var saved = topology.monitors && typeof topology.monitors.length === "number"
+    ? topology.monitors : []
+  var savedWorkspaces = topology.workspaces || {}
+  var liveByName = {}
+  var list = displays && typeof displays.length === "number" ? displays : []
+  for (var d = 0; d < list.length; d++) {
+    if (list[d] && list[d].name) liveByName[String(list[d].name)] = list[d]
+  }
+
+  var changes = []
+  for (var i = 0; i < saved.length; i++) {
+    var monitor = saved[i] || {}
+    var name = String(monitor.name || "")
+    var live = liveByName[name]
+    if (!name || !live) continue
+    var fields = []
+    var savedEnabled = monitor.enabled !== false
+    var liveEnabled = live.enabled !== false
+    if (savedEnabled !== liveEnabled)
+      fields.push(savedEnabled ? "enable" : "turn off")
+    if (savedEnabled && liveEnabled) {
+      var savedMode = Number(monitor.width) > 0 && Number(monitor.height) > 0
+        ? monitor.width + "×" + monitor.height + "@" + monitor.refreshRate + " Hz" : ""
+      var liveMode = Number(live.width) > 0 && Number(live.height) > 0
+        ? live.width + "×" + live.height + "@" + live.refreshRate + " Hz" : ""
+      if (savedMode && liveMode && savedMode !== liveMode)
+        fields.push(savedMode + " (was " + liveMode + ")")
+      var savedScale = normalizeScale(monitor.scale)
+      var liveScale = normalizeScale(live.scale)
+      if (savedScale && liveScale && savedScale !== liveScale)
+        fields.push("scale " + savedScale + " (was " + liveScale + ")")
+      var savedTransform = cleanTransform(monitor.transform)
+      var liveTransform = cleanTransform(live.transform)
+      if (savedTransform !== "" && liveTransform !== ""
+          && Number(savedTransform) !== Number(liveTransform))
+        fields.push("rotate " + transformLabel(savedTransform)
+          + " (was " + transformLabel(liveTransform) + ")")
+      var savedX = Number(monitor.x)
+      var savedY = Number(monitor.y)
+      var liveX = Number(live.x)
+      var liveY = Number(live.y)
+      if (isFinite(savedX) && isFinite(savedY) && isFinite(liveX) && isFinite(liveY)
+          && (savedX !== liveX || savedY !== liveY))
+        fields.push("position " + savedX + "," + savedY
+          + " (was " + liveX + "," + liveY + ")")
+    }
+    if (fields.length > 0) {
+      changes.push({
+        name: name,
+        label: displayLabel(live),
+        changes: fields
+      })
+    }
+  }
+
+  var liveWorkspaces = workspaces || {}
+  var workspaceChanges = []
+  for (var workspace = 1; workspace <= 10; workspace++) {
+    var key = String(workspace)
+    var savedOwner = String(savedWorkspaces[key] || "")
+    var liveOwner = String(liveWorkspaces[key] || "")
+    if (savedOwner !== liveOwner && (savedOwner !== "" || liveOwner !== ""))
+      workspaceChanges.push({
+        workspace: workspace,
+        from: liveOwner,
+        to: savedOwner
+      })
+  }
+
+  return {
+    changes: changes,
+    workspaceChanges: workspaceChanges,
+    changed: changes.length > 0 || workspaceChanges.length > 0
+  }
+}
+
 function parseDisplays(raw) {
   var displays = []
   try {
@@ -769,6 +859,8 @@ if (typeof module !== "undefined") {
     responsiveDisplayUtilization: responsiveDisplayUtilization,
     cycleDisplayIndex: cycleDisplayIndex,
     displayLabel: displayLabel,
+    transformLabel: transformLabel,
+    profileChangeSummary: profileChangeSummary,
     fitDisplayLayout: fitDisplayLayout,
     normalizeDisplayLayout: normalizeDisplayLayout,
     refitDisplayLayout: refitDisplayLayout,
