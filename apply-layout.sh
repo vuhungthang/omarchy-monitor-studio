@@ -135,16 +135,23 @@ apply_payload() {
                       (if (.vrr // "") == "" then "-" else (.vrr | tostring) end)]
                    | @tsv' <<<"$payload")
 
+  local applied_steps=0
   # Hyprland must enumerate a mirror source before resolving followers to it.
   # Apply ordinary/source outputs first, then mirrored outputs in a second
   # compositor transaction. Non-mirrored layouts retain their single eval.
+  # Return status 9 when a later step fails after an earlier step already
+  # mutated live outputs, so callers can roll back the partial change.
   for lua_code in "$lua_code" "$mirror_code"; do
     [[ -n $lua_code ]] || continue
     if ! error=$(hyprctl eval "$lua_code" 2>&1 >/dev/null); then
       jq -cn --arg detail "$error" \
         '[{code: "compositor-rejected", output: "", detail: $detail}]' >&2
+      if (( applied_steps > 0 )); then
+        return 9
+      fi
       return 1
     fi
+    applied_steps=$((applied_steps + 1))
   done
 }
 
@@ -1085,8 +1092,20 @@ preview_layout() {
   printf '%s\n' "$scope" >"$transaction_dir/scope"
   printf '%s\n' "$origin_screen" >"$transaction_dir/origin-screen"
   printf '%s\n' "$origin_workspace" >"$transaction_dir/origin-workspace"
-  if ! apply_payload "$proposed"; then
+  local apply_status=0 live_snapshot=""
+  apply_payload "$proposed" || apply_status=$?
+  if (( apply_status != 0 )); then
     event_journal_append preview failed "Preview apply was rejected"
+    # A two-step mirror apply can fail on the second compositor call after the
+    # first call already mutated live outputs (status 9), and a multi-statement
+    # eval can also leave partial changes. Restore the previous topology before
+    # deleting the transaction so a rejected preview never leaves dirty state.
+    if (( apply_status == 9 )) \
+        || ! live_snapshot=$(monitor_snapshot 2>/dev/null) \
+        || ! topology_matches_snapshot "$previous" "$live_snapshot"; then
+      apply_payload_settled "$previous" >/dev/null 2>&1 \
+        || hyprctl reload >/dev/null 2>&1 || true
+    fi
     cleanup_transaction "$transaction_dir"
     trap - RETURN
     return 1
@@ -1299,10 +1318,92 @@ map_profile_to_current() {
   event_journal_append profile mapped "Profile identity mapped to the current displays"
 }
 
+# Hard ceiling for untrusted profile-import payloads (256 KiB).
+IMPORT_MAX_BYTES=262144
+
+import_profiles_from_file() {
+  local payload_file="$1"
+  local size previous_count=0 imported_store imported_count
+
+  size=$(wc -c <"$payload_file")
+  if (( size > IMPORT_MAX_BYTES )); then
+    echo "Import payload is too large (maximum 256 KiB); nothing was saved" >&2
+    return 2
+  fi
+  if (( size == 0 )) || ! grep -q '[^[:space:]]' "$payload_file"; then
+    echo "The clipboard does not contain profile JSON." >&2
+    return 2
+  fi
+
+  if profile_store_load; then
+    previous_count=$(jq -r '.profiles | length' <"$(profile_store_file)")
+  fi
+  imported_store=$(profile_store_import_profiles_file "$payload_file") || {
+    echo "Import file is invalid; nothing was saved" >&2
+    return 2
+  }
+  profile_store_save "$imported_store"
+  imported_count=$(( $(jq -r '.profiles | length' <<<"$imported_store") - previous_count ))
+  event_journal_append profile imported "Imported saved display profiles"
+  jq -cn --argjson imported "$imported_count" \
+    '{status: "imported", profileCount: $imported}'
+}
+
+import_profiles_clipboard() {
+  local timeout_seconds="${IMPORT_CLIPBOARD_TIMEOUT:-3}"
+  local tmp_file paste_rc=0 size=0
+  [[ $timeout_seconds =~ ^[1-9][0-9]*$ && $timeout_seconds -le 10 ]] || timeout_seconds=3
+
+  tmp_file=$(mktemp "$runtime_root/.import-clipboard.XXXXXX") || return 1
+  trap 'rm -f '"${tmp_file@Q}"'' RETURN
+
+  # Enforce both an overall wall-clock deadline and a hard byte cap before any
+  # untrusted clipboard data is parsed or returned to the long-lived shell.
+  set +e
+  timeout --kill-after=1 "${timeout_seconds}s" \
+    wl-paste --no-newline 2>/dev/null \
+    | head -c "$((IMPORT_MAX_BYTES + 1))" >"$tmp_file"
+  paste_rc=${PIPESTATUS[0]}
+  set -e
+
+  size=$(wc -c <"$tmp_file")
+  if (( size > IMPORT_MAX_BYTES )); then
+    echo "Clipboard content is too large to import (maximum 256 KiB); nothing was saved" >&2
+    return 2
+  fi
+  if (( paste_rc == 124 || paste_rc == 137 )); then
+    echo "Clipboard read timed out; nothing was saved" >&2
+    return 2
+  fi
+  if (( paste_rc != 0 )); then
+    echo "Clipboard read failed. Check wl-paste." >&2
+    return 2
+  fi
+
+  import_profiles_from_file "$tmp_file"
+}
+
+import_profiles_command() {
+  local source_arg="$1" tmp_file
+  tmp_file=$(mktemp "$runtime_root/.import-payload.XXXXXX") || return 1
+  trap 'rm -f '"${tmp_file@Q}"'' RETURN
+
+  if [[ $source_arg == - ]]; then
+    head -c "$((IMPORT_MAX_BYTES + 1))" >"$tmp_file"
+  else
+    if (( $(LC_ALL=C; printf '%s' "${#source_arg}") > IMPORT_MAX_BYTES )); then
+      echo "Import payload is too large (maximum 256 KiB); nothing was saved" >&2
+      return 2
+    fi
+    printf '%s' "$source_arg" >"$tmp_file"
+  fi
+  import_profiles_from_file "$tmp_file"
+}
+
 command=${1:-}
 
 case "$command" in
-  preview|keep|revert|revert-pending|cancel-stale|watchdog|restore|auto-restore|restore-undo|pending|profile-preview|undo-last|undo-status|event|events|lid-rules-set|import-profiles|save-workspaces|profile-action)
+  preview|keep|revert|revert-pending|cancel-stale|watchdog|restore|auto-restore|restore-undo|pending|profile-preview|undo-last|undo-status|event|events|lid-rules-set|import-profiles|import-profiles-clipboard|save-workspaces|profile-action)
     prepare_runtime_root
     ;;
 esac
@@ -1438,27 +1539,11 @@ case "$command" in
     ;;
   import-profiles)
     (( $# == 2 )) || exit 2
-    if [[ $2 == - ]]; then
-      # The panel sends one compact JSON line and closes stdin. Reading one
-      # line avoids waiting for EOF on shells that keep the pipe open.
-      IFS= read -r import_payload || true
-    else
-      import_payload=$2
-    fi
-    [[ -n $import_payload ]] || exit 2
-    previous_count=0
-    if profile_store_load; then
-      previous_count=$(jq -r '.profiles | length' <"$(profile_store_file)")
-    fi
-    imported_store=$(profile_store_import_profiles "$import_payload") || {
-      echo "Import file is invalid; nothing was saved" >&2
-      exit 2
-    }
-    profile_store_save "$imported_store"
-    imported_count=$(( $(jq -r '.profiles | length' <<<"$imported_store") - previous_count ))
-    event_journal_append profile imported "Imported saved display profiles"
-    jq -cn --argjson imported "$imported_count" \
-      '{status: "imported", profileCount: $imported}'
+    import_profiles_command "$2"
+    ;;
+  import-profiles-clipboard)
+    (( $# == 1 )) || exit 2
+    import_profiles_clipboard
     ;;
   lid-rules)
     (( $# == 1 )) || exit 2
@@ -1508,7 +1593,7 @@ case "$command" in
     save_workspace_layout "$2" "$3" "${4:-}"
     ;;
   *)
-    echo "Usage: apply-layout.sh preview ID PROPOSED_JSON PREVIOUS_JSON WORKSPACES_JSON [SCOPE] [ANCHOR] [PRESET] [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] | keep ID [update-profile|fork-profile PROFILE_ID] | revert ID | revert-pending | cancel-stale ID | auto-restore GENERATION allow|block [LID_STATE] | restore-undo AUTO_ID | restore | pending | profiles | profile-preview ID [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] [CURRENT_WORKSPACES_JSON] | profile-action ACTION ID [VALUE] | save-workspaces MONITORS_JSON WORKSPACES_JSON [ANCHOR] | undo-last [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] [CURRENT_WORKSPACES_JSON] | undo-status | event TYPE CODE [DETAIL] | events | export-profile ID [true|false] | import-profiles JSON|- | lid-rules | lid-rules-set OPEN_ID CLOSED_ID | lid-rules-disable | lid-state" >&2
+    echo "Usage: apply-layout.sh preview ID PROPOSED_JSON PREVIOUS_JSON WORKSPACES_JSON [SCOPE] [ANCHOR] [PRESET] [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] | keep ID [update-profile|fork-profile PROFILE_ID] | revert ID | revert-pending | cancel-stale ID | auto-restore GENERATION allow|block [LID_STATE] | restore-undo AUTO_ID | restore | pending | profiles | profile-preview ID [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] [CURRENT_WORKSPACES_JSON] | profile-action ACTION ID [VALUE] | save-workspaces MONITORS_JSON WORKSPACES_JSON [ANCHOR] | undo-last [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] [CURRENT_WORKSPACES_JSON] | undo-status | event TYPE CODE [DETAIL] | events | export-profile ID [true|false] | import-profiles JSON|- | import-profiles-clipboard | lid-rules | lid-rules-set OPEN_ID CLOSED_ID | lid-rules-disable | lid-state" >&2
     exit 2
     ;;
 esac

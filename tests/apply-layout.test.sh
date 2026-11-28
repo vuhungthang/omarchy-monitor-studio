@@ -258,6 +258,26 @@ jq -e '
   (map(select(.name == "eDP-1"))[0].width == 2880)
 ' "$test_root/monitors.json" >/dev/null
 
+# If the second compositor call of a two-step mirror apply fails after the
+# first call already mutated live outputs, Preview restores the previous
+# topology before cleaning up the transaction.
+: >"$test_root/hyprctl.log"
+printf '%s' "$monitors_json" >"$test_root/monitors.json"
+if HYPRCTL_FAIL_MIRROR_EVAL=1 run_layout preview partial-mirror-fail "$topology" "$previous" '{}' \
+    2>"$test_root/partial-mirror.err"; then
+  echo "partial mirror failure was accepted" >&2
+  exit 1
+fi
+grep -F '"code":"compositor-rejected"' "$test_root/partial-mirror.err" >/dev/null
+grep -F 'mirror target rejected' "$test_root/partial-mirror.err" >/dev/null
+test ! -d "$test_root/runtime/omarchy-monitor-studio/partial-mirror-fail"
+jq -e '
+  all(.[]; .mirrorOf == "none") and
+  (map(select(.name == "DP-1"))[0].x == 1440) and
+  (map(select(.name == "eDP-1"))[0].x == 0) and
+  (map(select(.name == "eDP-1"))[0].width == 2880)
+' "$test_root/monitors.json" >/dev/null
+
 # The no-ID emergency path is independent of panel state and idempotent.
 run_layout preview emergency-revert "$proposed" "$previous" '{}'
 run_layout revert-pending

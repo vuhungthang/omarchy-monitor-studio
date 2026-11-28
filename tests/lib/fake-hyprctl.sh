@@ -45,6 +45,11 @@ if [[ $1 == eval ]]; then
     echo "bandwidth or resource limit" >&2
     exit 1
   fi
+  if [[ ${HYPRCTL_FAIL_MIRROR_EVAL:-0} == 1 ]] \
+      && grep -qE 'mirror = "[^"]+"' <<<"$2"; then
+    echo "mirror target rejected" >&2
+    exit 1
+  fi
   if [[ ${HYPRCTL_IGNORE_EVAL:-0} == 1 ]]; then exit 0; fi
   before_state=$(mktemp)
   cp "$HYPRCTL_MONITORS" "$before_state"

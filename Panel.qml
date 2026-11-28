@@ -118,7 +118,11 @@ Panel {
     SessionGuard.setBlocked(root.sessionGuardId, root.blocksAutoRestore)
     if (root.blocksAutoRestore && root.displayTransitioning) root.burstRestoreBlocked = true
   }
-  Component.onDestruction: SessionGuard.remove(root.sessionGuardId)
+  Component.onDestruction: {
+    importProfilesTimer.stop()
+    importProfilesProc.running = false
+    SessionGuard.remove(root.sessionGuardId)
+  }
 
   property bool healthOpen: false
   property string healthCopyStatus: ""
@@ -947,21 +951,12 @@ Panel {
   function importProfilesFromClipboard() {
     if (root.profileTransferBusy) return
     root.profileTransferBusy = true
-    root.profileTransferStatus = "Reading the clipboard…"
-    clipboardPasteProc.running = true
-  }
-
-  function importProfilesPayload(payload) {
-    if (!payload) {
-      root.profileTransferBusy = false
-      root.profileTransferStatus = "The clipboard does not contain profile JSON."
-      return
-    }
-    root.profileTransferStatus = "Validating import…"
-    importProfilesProc.pendingPayload = String(payload).replace(/[\r\n]+/g, "")
+    root.profileTransferStatus = "Importing profiles from clipboard…"
+    importProfilesProc.timedOut = false
     importProfilesProc.command = ["bash", root.pluginScript("apply-layout.sh"),
-      "import-profiles", "-"]
+      "import-profiles-clipboard"]
     importProfilesProc.running = true
+    importProfilesTimer.restart()
   }
 
   function mapProfile(profileId) {
@@ -1936,33 +1931,30 @@ Panel {
     }
   }
 
-  Process {
-    id: clipboardPasteProc
-    command: ["wl-paste", "--no-newline"]
-    stdout: StdioCollector { id: clipboardPasteOutput; waitForEnd: true }
-    onExited: function(exitCode) {
-      if (exitCode !== 0) {
-        root.profileTransferBusy = false
-        root.profileTransferStatus = "Clipboard read failed. Check wl-paste."
-        return
-      }
-      root.importProfilesPayload(String(clipboardPasteOutput.text || "").trim())
+  Timer {
+    id: importProfilesTimer
+    interval: 5000
+    repeat: false
+    onTriggered: {
+      if (!importProfilesProc.running) return
+      importProfilesProc.timedOut = true
+      importProfilesProc.running = false
+      root.profileTransferBusy = false
+      root.profileTransferStatus = "Clipboard read timed out; nothing was saved"
     }
   }
 
   Process {
     id: importProfilesProc
-    property string pendingPayload: ""
-    stdinEnabled: true
+    property bool timedOut: false
     stdout: StdioCollector { id: importProfilesOutput; waitForEnd: true }
     stderr: StdioCollector { id: importProfilesError; waitForEnd: true }
-    onStarted: {
-      if (importProfilesProc.pendingPayload !== "") {
-        write(importProfilesProc.pendingPayload + "\n")
-        importProfilesProc.pendingPayload = ""
-      }
-    }
     onExited: function(exitCode) {
+      importProfilesTimer.stop()
+      if (importProfilesProc.timedOut) {
+        importProfilesProc.timedOut = false
+        return
+      }
       root.profileTransferBusy = false
       if (exitCode === 0) {
         var result = null

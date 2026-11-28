@@ -258,54 +258,65 @@ profile_store_export() {
 }
 
 # Validate a complete import envelope before anything is written.
+_profile_store_import_valid_filter='
+  def valid_monitor:
+    (.name | type == "string" and test("^[A-Za-z0-9._:-]+$")) and
+    ((.enabled // true) | type == "boolean") and
+    (if .enabled == false then true else
+      (.x | type == "number") and (.y | type == "number") and
+      (.width | type == "number" and . > 0 and . <= 32768) and
+      (.height | type == "number" and . > 0 and . <= 32768) and
+      (.refreshRate | type == "number" and . > 0 and . <= 1000) and
+      (.scale | type == "number" and . >= 0.5 and . <= 4) and
+      ((.transform // 0) | type == "number" and floor == . and . >= 0 and . <= 7) and
+      (((.vrr // 0) | type == "number") and ((.vrr // 0) | floor == .)
+        and ((.vrr // 0) >= -1 and (.vrr // 0) <= 3))
+    end);
+  type == "object" and
+  .schemaVersion == 1 and
+  .kind == "monitor-studio-profile-export" and
+  ((.includeIdentity // false) | type == "boolean") and
+  (.profiles | type == "array" and length > 0 and length <= 50) and
+  all(.profiles[];
+    (.name | type == "string" and length > 0 and length <= 64
+      and (test("[\u0000-\u001F\u007F]") | not)) and
+    (.connectedSet | type == "array"
+      and all(.[]; type == "string" and test("^[A-Za-z0-9._-]+$"))) and
+    (.topology | type == "object") and
+    (.topology.monitors | type == "array" and length > 0
+      and all(.[]; valid_monitor)) and
+    (((.topology.workspaces // {}) | type == "object")
+      and all((.topology.workspaces // {}) | to_entries[];
+        (.key | test("^([1-9]|10)$")) and
+        (.value | type == "string" and test("^[A-Za-z0-9._:-]+$")))) and
+    (((.topology.anchor // "") | type == "string")
+      and ((.topology.anchor // "") | test("^[A-Za-z0-9._:-]*$"))) and
+    (((.topology.variants // {}) | type == "object")
+      and all((.topology.variants // {}) | to_entries[];
+        (.key | test("^(internal|external|extend|duplicate)$")) and
+        (.value | type == "object") and
+        (.value.monitors | type == "array" and length > 0
+          and all(.[]; valid_monitor)))) and
+    (((.matchPolicy // {}) | type == "object"))
+  )
+'
+
 profile_store_import_valid() {
-  jq -e '
-    def valid_monitor:
-      (.name | type == "string" and test("^[A-Za-z0-9._:-]+$")) and
-      ((.enabled // true) | type == "boolean") and
-      (if .enabled == false then true else
-        (.x | type == "number") and (.y | type == "number") and
-        (.width | type == "number" and . > 0 and . <= 32768) and
-        (.height | type == "number" and . > 0 and . <= 32768) and
-        (.refreshRate | type == "number" and . > 0 and . <= 1000) and
-        (.scale | type == "number" and . >= 0.5 and . <= 4) and
-        ((.transform // 0) | type == "number" and floor == . and . >= 0 and . <= 7) and
-        (((.vrr // 0) | type == "number") and ((.vrr // 0) | floor == .)
-          and ((.vrr // 0) >= -1 and (.vrr // 0) <= 3))
-      end);
-    .schemaVersion == 1 and
-    .kind == "monitor-studio-profile-export" and
-    ((.includeIdentity // false) | type == "boolean") and
-    (.profiles | type == "array" and length > 0 and length <= 50) and
-    all(.profiles[];
-      (.name | type == "string" and length > 0 and length <= 64
-        and (test("[\u0000-\u001F\u007F]") | not)) and
-      (.connectedSet | type == "array"
-        and all(.[]; type == "string" and test("^[A-Za-z0-9._-]+$"))) and
-      (.topology | type == "object") and
-      (.topology.monitors | type == "array" and length > 0
-        and all(.[]; valid_monitor)) and
-      (((.topology.workspaces // {}) | type == "object")
-        and all((.topology.workspaces // {}) | to_entries[];
-          (.key | test("^([1-9]|10)$")) and
-          (.value | type == "string" and test("^[A-Za-z0-9._:-]+$")))) and
-      (((.topology.anchor // "") | type == "string")
-        and ((.topology.anchor // "") | test("^[A-Za-z0-9._:-]*$"))) and
-      (((.topology.variants // {}) | type == "object")
-        and all((.topology.variants // {}) | to_entries[];
-          (.key | test("^(internal|external|extend|duplicate)$")) and
-          (.value | type == "object") and
-          (.value.monitors | type == "array" and length > 0
-            and all(.[]; valid_monitor)))) and
-      (((.matchPolicy // {}) | type == "object"))
-    )
-  ' >/dev/null <<<"$1"
+  jq -se "length == 1 and (.[0] | $_profile_store_import_valid_filter)" \
+    >/dev/null 2>&1 <<<"$1"
 }
 
-# Merge an import envelope into the existing store. Prints the new store.
-profile_store_import_profiles() {
-  local envelope="$1" store now base
-  profile_store_import_valid "$envelope" || return 2
+profile_store_import_valid_file() {
+  local file="$1"
+  [[ -r $file ]] || return 2
+  jq -se "length == 1 and (.[0] | $_profile_store_import_valid_filter)" \
+    "$file" >/dev/null 2>&1
+}
+
+# Merge an import envelope file into the existing store. Prints the new store.
+profile_store_import_profiles_file() {
+  local file="$1" store now base
+  profile_store_import_valid_file "$file" || return 2
   if [[ -e $(profile_store_file) ]]; then
     profile_store_load || return 1
     store=$(<"$(profile_store_file)")
@@ -315,13 +326,14 @@ profile_store_import_profiles() {
   now=$(profile_store_iso_now)
   base=$(date +%s%N)
 
-  jq -c --arg now "$now" --arg base "$base" --argjson import "$envelope" '
-    def unique_name($used; $name; $n):
-      ($name + (if $n == 0 then ""
-        else " (imported" + (if $n == 1 then "" else " " + ($n | tostring) end) + ")"
-        end)) as $candidate
-      | if ($used | index($candidate)) == null
-        then $candidate else unique_name($used; $name; $n + 1) end;
+  jq -c --arg now "$now" --arg base "$base" --slurpfile import_docs "$file" '
+    ($import_docs[0]) as $import
+    | def unique_name($used; $name; $n):
+        ($name + (if $n == 0 then ""
+          else " (imported" + (if $n == 1 then "" else " " + ($n | tostring) end) + ")"
+          end)) as $candidate
+        | if ($used | index($candidate)) == null
+          then $candidate else unique_name($used; $name; $n + 1) end;
     (.profiles | map(.name)) as $used0
     | reduce range(0; ($import.profiles | length)) as $index (
         {store: ., used: $used0, imported: 0};
@@ -344,6 +356,15 @@ profile_store_import_profiles() {
       )
     | .store
   ' <<<"$store"
+}
+
+# Merge an import envelope string into the existing store. Prints the new store.
+profile_store_import_profiles() {
+  local envelope="$1" tmp_file
+  tmp_file=$(mktemp) || return 1
+  trap 'rm -f '"${tmp_file@Q}"'' RETURN
+  printf '%s' "$envelope" >"$tmp_file"
+  profile_store_import_profiles_file "$tmp_file"
 }
 
 # Attach the current display identities to an imported profile without touching

@@ -112,4 +112,64 @@ if run_layout profile-action map-current "$(jq -r '.profiles[0].id' "$state_root
 fi
 grep -F "different connector set" "$test_root/mismatch.err" >/dev/null
 
+# Clipboard import enforces both a hard size ceiling and an overall deadline so
+# an untrusted or stalled clipboard provider cannot hang or exhaust memory.
+cat >"$test_root/bin/wl-paste" <<'FAKE'
+#!/bin/bash
+case "${FAKE_WL_PASTE_MODE:-}" in
+  valid)
+    cat "$FAKE_WL_PASTE_FILE"
+    ;;
+  oversized)
+    # Stream past the 256 KiB limit to verify head-based truncation + rejection.
+    head -c 300000 /dev/zero | tr '\0' 'a'
+    ;;
+  hang)
+    sleep 30
+    ;;
+  *)
+    echo "Nothing is copied" >&2
+    exit 1
+    ;;
+esac
+FAKE
+chmod +x "$test_root/bin/wl-paste"
+
+# Valid multi-line pretty JSON from clipboard imports cleanly.
+jq '.' <<<"$exported" >"$test_root/clipboard.json"
+result=$(FAKE_WL_PASTE_MODE=valid FAKE_WL_PASTE_FILE="$test_root/clipboard.json" \
+  run_layout import-profiles-clipboard)
+jq -e '.status == "imported" and .profileCount == 1' <<<"$result" >/dev/null
+
+# Oversized clipboard content is rejected without modifying the profile store.
+before=$(sha256sum "$state_root/profiles.json" | awk '{print $1}')
+if FAKE_WL_PASTE_MODE=oversized run_layout import-profiles-clipboard \
+    2>"$test_root/oversized.err"; then
+  echo "oversized clipboard import was accepted" >&2
+  exit 1
+fi
+grep -Fi "too large" "$test_root/oversized.err" >/dev/null
+test "$before" = "$(sha256sum "$state_root/profiles.json" | awk '{print $1}')"
+
+# Oversized stdin to import-profiles - is also rejected cleanly.
+if head -c 300000 /dev/zero | tr '\0' 'a' | run_layout import-profiles - \
+    2>"$test_root/oversized-stdin.err"; then
+  echo "oversized stdin import was accepted" >&2
+  exit 1
+fi
+grep -Fi "too large" "$test_root/oversized-stdin.err" >/dev/null
+test "$before" = "$(sha256sum "$state_root/profiles.json" | awk '{print $1}')"
+
+# A stalled clipboard provider times out promptly and leaves the store untouched.
+start_ts=$(date +%s)
+if FAKE_WL_PASTE_MODE=hang IMPORT_CLIPBOARD_TIMEOUT=1 \
+    run_layout import-profiles-clipboard 2>"$test_root/timeout.err"; then
+  echo "hung clipboard import was accepted" >&2
+  exit 1
+fi
+elapsed=$(( $(date +%s) - start_ts ))
+grep -Fi "timed out" "$test_root/timeout.err" >/dev/null
+test "$elapsed" -le 5
+test "$before" = "$(sha256sum "$state_root/profiles.json" | awk '{print $1}')"
+
 echo "profile transfer tests passed"
