@@ -2,7 +2,7 @@
 
 All notable user-visible changes to Monitor Studio will be documented here.
 
-## [Unreleased]
+## [1.1.0] - 2026-11-28
 
 ### Added
 
@@ -93,7 +93,7 @@ All notable user-visible changes to Monitor Studio will be documented here.
 - Reject symbolic links and foreign-owned runtime paths, and enforce private
   permissions before creating display transaction or restore-lock files.
 
-## [1.0.0] - Unreleased
+## [1.0.0] - 2026-08-23
 
 ### Added
 

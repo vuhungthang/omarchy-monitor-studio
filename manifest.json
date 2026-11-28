@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.vuhungthang.monitor-studio",
   "name": "Monitor Studio",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "vuhungthang",
   "description": "Safe multi-display profiles, presets, mirroring, and arrangement",
   "kinds": [

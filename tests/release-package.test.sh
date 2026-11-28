@@ -9,7 +9,7 @@ jq -e '
   .schemaVersion == 1 and
   .id == "io.github.vuhungthang.monitor-studio" and
   .name == "Monitor Studio" and
-  .version == "1.0.0" and
+  .version == "1.1.0" and
   .author == "vuhungthang" and
   .barWidget.displayName == "Monitor Studio" and
   .omarchy.clonedFrom == "omarchy.monitor"
