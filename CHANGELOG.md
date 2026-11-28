@@ -45,6 +45,8 @@ All notable user-visible changes to Monitor Studio will be documented here.
 
 ### Fixed
 
+- Avoid an undefined boolean binding for the new-display-set recommendation
+  before the first hardware snapshot arrives.
 - Normalize Hyprland's numeric mirror-source IDs before they reach the panel,
   so Duplicate can reliably return to Extend, Internal only, or External only.
 - Preserve each display's current advertised mode for mixed-aspect Duplicate,

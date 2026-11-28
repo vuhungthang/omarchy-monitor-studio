@@ -35,6 +35,9 @@ failure cases so release verification does not alter the live desktop.
 | Health diagnostics and report contain no identity/path text | `tests/studio-model.test.js` including hostile strings | Pass (automated) |
 | Supported-mode Extend/Mirror plans and unavailable-mode rejection | `tests/studio-model.test.js`; existing backend preview/revert tests | Pass (automated) |
 | Health repair and recommendations use the real preview UI path | QML wiring tests and `qmllint` | Pass (static integration; live interaction pending) |
+| Saved-profile change summary lists mode, scale, rotation, position and workspace differences | `tests/layout-model.test.js` including QML array-like payloads; `qmllint` | Pass (automated; live UI smoke-tested) |
+| Saved-profile preview requires an exact trusted set, creates a topology transaction, and carries the selected profile ID through recovery | `tests/profile-preview.test.sh` with stateful fake compositor; `tests/profile-matching.test.js` per-profile statuses | Pass (automated fake compositor) |
+| Keep updates the selected profile and preference; matching layout is a no-op; different or legacy sets are refused | `tests/profile-preview.test.sh`; live two-profile Preview/Keep smoke test | Pass (automated and live smoke, not full hardware certification) |
 
 ### Required manual checks before release
 
@@ -50,11 +53,17 @@ failure cases so release verification does not alter the live desktop.
   and exercise safe repair/revert on overlapping, disabled and mirrored layouts.
 - On a genuinely new set, exercise Extend, common-mode Mirror and manual setup;
   check mixed scale/rotation, unlike aspect ratios and missing advertised modes.
+- With two saved profiles for the same physical displays, preview each from the
+  bar. Keep one, verify the profile and reconnect preference update; leave the
+  other to timeout and verify the prior layout and preference survive. Repeat
+  after a dock/undock and with an identical serial-less monitor pair.
 - Visually verify compact/full-screen layout, scrolling and keyboard focus.
 
-No live display mutation, plugin install, shell restart or hardware validation was
-performed for this implementation. The historical validation above does not
-constitute physical acceptance of the new features.
+No full hardware acceptance was performed for this implementation. A live
+two-profile Preview/Keep smoke test was run on one internal display and the
+original layout/profile store were restored afterward. Dock/undock, KVM,
+mixed-scale, lid, projector and pointer-seam scenarios still require manual
+verification on representative hardware.
 
 ## Validation scope
 

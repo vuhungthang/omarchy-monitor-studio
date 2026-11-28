@@ -24,6 +24,13 @@ its brightness, text-size, mirroring, and display-toggle controls.
 
 ![Monitor Studio full-screen arrangement with mocked monitor names](preview.png)
 
+### Saved-profile preview
+
+![Profiles showing a saved layout's pending mode change before preview](docs/proofs/profile-preview-summary.png)
+
+See [saved-profile preview](docs/profile-preview.md) for the confirmation and
+Keep evidence.
+
 ## Features
 
 - Responsive drag-and-drop arrangement for one, two, three, or many displays

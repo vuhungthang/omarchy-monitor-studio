@@ -33,7 +33,7 @@ saved topology. Expired claims do not block restore.
 
 | Path | Contents | Lifetime |
 |---|---|---|
-| `${XDG_RUNTIME_DIR:-/tmp}/omarchy-monitor-studio/` | Mode `0700` preview transactions and before/proposed JSON | Removed after Keep/Revert; stale data disappears with the runtime directory |
+| `${XDG_RUNTIME_DIR:-/tmp}/omarchy-monitor-studio/` | Mode `0700` preview transactions and before/proposed JSON; profile previews also record the requested profile ID | Removed after Keep/Revert; stale data disappears with the runtime directory |
 | `${XDG_RUNTIME_DIR:-/tmp}/omarchy-monitor-studio-edid/` | Mode `0600` EDID hash/native-resolution cache | Runtime cache |
 | `${XDG_STATE_HOME:-~/.local/state}/omarchy/monitor-studio/profiles.json` | Mode `0600` versioned profile store (schema v2): profiles, connected sets, topology, workspace assignments | Persists until the user removes it |
 | `${XDG_STATE_HOME:-~/.local/state}/omarchy/monitor-studio/layout.json` | Legacy schema-v1 layout, retained as a recovery backup after migration | Removed only after the first confirmed v2 Keep; pre-migration files are never deleted without a match |
@@ -65,6 +65,8 @@ confirmed Keep.
 - Workspace keys are limited to `1..10` and values use the monitor-identifier
   allowlist.
 - Transaction identifiers use the same conservative identifier allowlist.
+- Profile-preview origin screens use the monitor-identifier allowlist; origin
+  workspaces must be non-negative integers.
 
 The script builds Lua only after validation and sends it as one argument to
 `hyprctl eval`; it does not evaluate payloads as shell source.
@@ -105,6 +107,28 @@ labels out of those tooltips and uses trusted static workspace guidance there.
    claim as Keep, the panel Revert, and the watchdog; repeated calls are safe.
    No global binding is installed—users may bind that command explicitly.
 
+## Explicit saved-profile preview
+
+- `profile-preview ID [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] [CURRENT_WORKSPACES]`
+  loads the validated store, re-snapshots the connected displays, and evaluates
+  only the selected profile. It requires an `exact` status with recorded
+  identity evidence; moved, weak, ambiguous, connector-only legacy, and unknown
+  sets exit with an error before any `hyprctl eval`.
+- The saved monitor payload and workspace map are validated again against the
+  current snapshot. Missing outputs and unavailable modes are rejected before a
+  transaction is created.
+- A profile whose monitor topology and workspace targets already match updates
+  only `activeProfileId` and returns `{"status":"noop"}`. It performs no
+  compositor call.
+- Otherwise the command creates a `topology` transaction with the selected
+  profile ID under the private runtime directory. Keep passes `update-profile`
+  so the confirmed result and preference update only that profile; Revert and
+  watchdog expiry leave the profile store and prior reconnect preference
+  unchanged.
+- Panel recreation after an output mode change recovers the profile ID from
+  `pending`, so a recovered Keep cannot silently fall back to a different exact
+  profile.
+
 ## Guarded restore and migration
 
 - Restore re-enumerates the current displays and applies the active profile
@@ -115,8 +139,10 @@ labels out of those tooltips and uses trusted static workspace guidance there.
 - Confirming a moved layout requires an explicit `update-profile` or
   `fork-profile` choice. Forking preserves the source profile; updating changes
   only the selected profile. Neither path modifies unrelated profiles.
-- Profile rename, selection, duplication, and confirmed deletion mutate only
-  `profiles.json`; they never invoke `hyprctl` or change the live topology.
+- Profile rename, plain selection without preview, duplication, and confirmed
+  deletion mutate only `profiles.json`; they never invoke `hyprctl` or change
+  the live topology. **Preview layout** is the deliberate exception and uses the
+  guarded transaction described above.
 - Schema-v1 `layout.json` is imported atomically as a legacy profile only when
   its monitor set exactly matches the current connected set. Mismatched or
   malformed v1/v2 state is never applied and never overwritten; the v1 backup
