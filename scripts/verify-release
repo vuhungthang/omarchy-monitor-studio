@@ -13,10 +13,12 @@ for command in bash jq node qmllint hyprctl omarchy; do
 done
 
 bash -n apply-layout.sh monitor-state-lib.sh monitor-snapshot-lib.sh profile-store-lib.sh \
-  state.sh \
+  event-journal-lib.sh lid-rules-lib.sh state.sh \
   tests/apply-layout.test.sh tests/monitor-state.test.sh tests/monitor-snapshot.test.sh \
   tests/profile-store.test.sh tests/profile-management.test.sh tests/release-package.test.sh \
-  tests/auto-restore.test.sh tests/profile-preview.test.sh
+  tests/auto-restore.test.sh tests/profile-preview.test.sh tests/undo-last.test.sh \
+  tests/profile-transfer.test.sh tests/event-journal.test.sh tests/lid-vrr.test.sh \
+  tests/state-output.test.sh
 
 bash tests/auto-restore.test.sh
 node tests/studio-model.test.js
@@ -27,11 +29,17 @@ bash tests/monitor-snapshot.test.sh
 bash tests/profile-store.test.sh
 bash tests/profile-management.test.sh
 bash tests/profile-preview.test.sh
+bash tests/undo-last.test.sh
+bash tests/profile-transfer.test.sh
+bash tests/event-journal.test.sh
+bash tests/lid-vrr.test.sh
+bash tests/state-output.test.sh
 node tests/layout-model.test.js
 node tests/topology-model.test.js
 node tests/display-events.test.js
 node tests/profile-matching.test.js
 node tests/untrusted-display-text.test.js
+node tests/switch-features.test.js
 bash tests/release-package.test.sh
 
 omarchy plugin validate .

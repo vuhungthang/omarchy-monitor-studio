@@ -178,6 +178,24 @@ function cleanTransform(transform) {
   return value
 }
 
+function cleanVrr(vrr) {
+  if (vrr === undefined || vrr === null || vrr === "") return null
+  var value = Number(vrr)
+  if (!isFinite(value) || Math.floor(value) !== value || value < -1 || value > 3)
+    return null
+  return value
+}
+
+function vrrLabel(vrr) {
+  var value = cleanVrr(vrr)
+  if (value === null) return ""
+  if (value === -1) return "global"
+  if (value === 1) return "on"
+  if (value === 2) return "fullscreen only"
+  if (value === 3) return "fullscreen game/video"
+  return "off"
+}
+
 function stageDisplaySettings(displays, stagedSettings, targetName, overrides) {
   var next = {}
   var source = stagedSettings || {}
@@ -210,6 +228,12 @@ function stageDisplaySettings(displays, stagedSettings, targetName, overrides) {
     if (field === "width" || field === "height") value = Math.round(value)
     var tolerance = field === "refreshRate" ? 0.01 : 0.0001
     if (!isFinite(actual) || Math.abs(value - actual) > tolerance) staged[field] = value
+  }
+
+  if (merged.vrr !== undefined && merged.vrr !== null && merged.vrr !== "") {
+    var vrr = cleanVrr(merged.vrr)
+    var actualVrr = cleanVrr(target.vrr)
+    if (vrr !== null && vrr !== actualVrr) staged.vrr = vrr
   }
 
   if (Object.keys(staged).length > 0) next[targetName] = staged
@@ -410,9 +434,17 @@ function nearestSnap(value, candidates, threshold) {
   return best
 }
 
+function snapWithEdgePriority(value, edges, centers, threshold) {
+  var edge = nearestSnap(value, edges, threshold)
+  if (edge !== value) return edge
+  return nearestSnap(value, centers, threshold)
+}
+
 function snapDisplayPosition(moving, others, threshold) {
-  var xCandidates = []
-  var yCandidates = []
+  var xEdges = []
+  var yEdges = []
+  var xCenters = []
+  var yCenters = []
   var movingWidth = finiteNumber(moving && moving.logicalWidth, 0)
   var movingHeight = finiteNumber(moving && moving.logicalHeight, 0)
 
@@ -423,14 +455,62 @@ function snapDisplayPosition(moving, others, threshold) {
     var oy = finiteNumber(other.logicalY, 0)
     var ow = finiteNumber(other.logicalWidth, 0)
     var oh = finiteNumber(other.logicalHeight, 0)
-    xCandidates.push(ox - movingWidth, ox, ox + ow - movingWidth, ox + ow)
-    yCandidates.push(oy - movingHeight, oy, oy + oh - movingHeight, oy + oh)
+    // Edge adjacency and shared edges win over center alignment when both are
+    // within the capture distance; centers are the fallback that makes
+    // deliberately centered layouts easy.
+    xEdges.push(ox - movingWidth, ox, ox + ow - movingWidth, ox + ow)
+    yEdges.push(oy - movingHeight, oy, oy + oh - movingHeight, oy + oh)
+    xCenters.push(ox + ow / 2 - movingWidth / 2)
+    yCenters.push(oy + oh / 2 - movingHeight / 2)
   }
 
   return {
-    x: nearestSnap(finiteNumber(moving && moving.logicalX, 0), xCandidates, threshold),
-    y: nearestSnap(finiteNumber(moving && moving.logicalY, 0), yCandidates, threshold)
+    x: snapWithEdgePriority(
+      finiteNumber(moving && moving.logicalX, 0), xEdges, xCenters, threshold),
+    y: snapWithEdgePriority(
+      finiteNumber(moving && moving.logicalY, 0), yEdges, yCenters, threshold)
   }
+}
+
+// Return snapped logical coordinates plus the alignment lines that should be
+// drawn during a drag. Guides are in logical (pre-canvas) space; the caller
+// converts them with the current layout scale.
+function displaySnapGuides(moving, others, threshold) {
+  var width = finiteNumber(moving && moving.logicalWidth, 0)
+  var height = finiteNumber(moving && moving.logicalHeight, 0)
+  var snapped = snapDisplayPosition(moving, others, threshold)
+  var vertical = []
+  var horizontal = []
+  var tolerance = 0.5
+
+  function addUnique(list, value) {
+    for (var i = 0; i < list.length; i++)
+      if (Math.abs(list[i] - value) < tolerance) return
+    list.push(value)
+  }
+
+  for (var i = 0; Array.isArray(others) && i < others.length; i++) {
+    var other = others[i]
+    if (!other || other.name === moving.name) continue
+    var ox = finiteNumber(other.logicalX, 0)
+    var oy = finiteNumber(other.logicalY, 0)
+    var ow = finiteNumber(other.logicalWidth, 0)
+    var oh = finiteNumber(other.logicalHeight, 0)
+    var xLines = [ox, ox + ow / 2, ox + ow]
+    var yLines = [oy, oy + oh / 2, oy + oh]
+    var movingX = [snapped.x, snapped.x + width / 2, snapped.x + width]
+    var movingY = [snapped.y, snapped.y + height / 2, snapped.y + height]
+    xLines.forEach(function(line) {
+      if (movingX.some(function(edge) { return Math.abs(edge - line) < tolerance }))
+        addUnique(vertical, line)
+    })
+    yLines.forEach(function(line) {
+      if (movingY.some(function(edge) { return Math.abs(edge - line) < tolerance }))
+        addUnique(horizontal, line)
+    })
+  }
+
+  return { x: snapped.x, y: snapped.y, vertical: vertical, horizontal: horizontal }
 }
 
 function moveDisplayInCanvas(items, name, canvasX, canvasY, scale, padding, canvasWidth, canvasHeight, snapPixels) {
@@ -468,7 +548,7 @@ function buildDisplayLayoutPayload(displays, previewItems, stagedSettings) {
   return normalized.map(function(position) {
     var display = byName[position.name] || {}
     var staged = settings[position.name] || {}
-    return {
+    var record = {
       name: position.name,
       x: position.x,
       y: position.y,
@@ -479,6 +559,9 @@ function buildDisplayLayoutPayload(displays, previewItems, stagedSettings) {
       transform: cleanTransform(staged.transform !== undefined
                                 ? staged.transform : display.transform)
     }
+    var vrr = cleanVrr(staged.vrr !== undefined ? staged.vrr : display.vrr)
+    if (vrr !== null) record.vrr = vrr
+    return record
   }).filter(function(display) {
     return display.name !== "" && display.width > 0 && display.height > 0 && display.scale > 0
   })
@@ -747,6 +830,10 @@ function profileChangeSummary(profile, displays, workspaces) {
           && Number(savedTransform) !== Number(liveTransform))
         fields.push("rotate " + transformLabel(savedTransform)
           + " (was " + transformLabel(liveTransform) + ")")
+      var savedVrr = cleanVrr(monitor.vrr)
+      var liveVrr = cleanVrr(live.vrr)
+      if (savedVrr !== null && liveVrr !== null && savedVrr !== liveVrr)
+        fields.push("VRR " + vrrLabel(savedVrr) + " (was " + vrrLabel(liveVrr) + ")")
       var savedX = Number(monitor.x)
       var savedY = Number(monitor.y)
       var liveX = Number(live.x)
@@ -838,6 +925,48 @@ function nextExpandedSection(current, requested) {
     ? "" : String(requested || "")
 }
 
+// Keyboard profile switcher entries. Only exact, strongly identified sets are
+// shown; ambiguous or legacy profiles stay visible in the full Profiles list.
+function profilePickerEntries(profiles, activeProfileId) {
+  var list = Array.isArray(profiles) ? profiles : []
+  var active = String(activeProfileId || "")
+  return list.filter(function(profile) {
+    var status = (profile && profile.previewStatus) || {}
+    return profile && String(status.status || "") === "exact"
+      && status.legacyConnectorOnly !== true
+  }).map(function(profile) {
+    return {
+      id: String(profile.id || ""),
+      name: String(profile.name || ""),
+      active: String(profile.id || "") === active,
+      status: "exact"
+    }
+  }).sort(function(left, right) {
+    return (right.active ? 1 : 0) - (left.active ? 1 : 0)
+      || left.name.localeCompare(right.name)
+  })
+}
+
+function movePickerIndex(current, count, delta) {
+  var total = Math.max(0, Math.floor(finiteNumber(count, 0)))
+  if (total === 0) return -1
+  var index = Math.floor(finiteNumber(current, 0))
+  var step = finiteNumber(delta, 1) < 0 ? -1 : 1
+  if (index < 0 || index >= total) index = 0
+  return (index + step + total) % total
+}
+
+function displayEventLabel(event) {
+  var item = event || {}
+  var at = String(item.at || "")
+  var time = /T\d\d:\d\d/.test(at) ? at.slice(11, 16) : ""
+  var type = String(item.type || "event")
+  var code = String(item.code || "")
+  var detail = String(item.detail || "")
+  return (time ? time + " · " : "") + type + (code ? " · " + code : "")
+    + (detail ? " — " + detail : "")
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     clampBrightness: clampBrightness,
@@ -852,6 +981,8 @@ if (typeof module !== "undefined") {
     matchingRefreshRateValue: matchingRefreshRateValue,
     preferredRefreshRate: preferredRefreshRate,
     cleanTransform: cleanTransform,
+    cleanVrr: cleanVrr,
+    vrrLabel: vrrLabel,
     stageDisplaySettings: stageDisplaySettings,
     displaysWithSettings: displaysWithSettings,
     retainDisplaySettings: retainDisplaySettings,
@@ -865,6 +996,7 @@ if (typeof module !== "undefined") {
     normalizeDisplayLayout: normalizeDisplayLayout,
     refitDisplayLayout: refitDisplayLayout,
     snapDisplayPosition: snapDisplayPosition,
+    displaySnapGuides: displaySnapGuides,
     moveDisplayInCanvas: moveDisplayInCanvas,
     buildDisplayLayoutPayload: buildDisplayLayoutPayload,
     buildMonitorSettingPayload: buildMonitorSettingPayload,
@@ -881,6 +1013,9 @@ if (typeof module !== "undefined") {
     parseDisplays: parseDisplays,
     displayConfirmationPolicy: displayConfirmationPolicy,
     nextExpandedSection: nextExpandedSection,
+    profilePickerEntries: profilePickerEntries,
+    movePickerIndex: movePickerIndex,
+    displayEventLabel: displayEventLabel,
     shouldAutoResetDisplayLayout: shouldAutoResetDisplayLayout
   }
 }

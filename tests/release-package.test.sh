@@ -53,6 +53,20 @@ test -s ConnectedDisplaysSection.qml
 test -s IdentifyOverlay.qml
 test -s DisplayConfirmationOverlay.qml
 test -s TopologyPresets.qml
+test -s event-journal-lib.sh
+test -s lid-rules-lib.sh
+test -s tests/undo-last.test.sh
+test -s tests/profile-transfer.test.sh
+test -s tests/event-journal.test.sh
+test -s tests/lid-vrr.test.sh
+rg -q 'profilePicker' Panel.qml
+rg -q 'undoLast' Panel.qml
+rg -q 'Import from clipboard' ProfileSection.qml
+rg -q 'LID-AWARE DOCK PROFILES' Panel.qml
+rg -q 'VARIABLE REFRESH RATE' Panel.qml
+rg -q 'displaySnapGuides' Model.js
+rg -q 'profile_store_export' profile-store-lib.sh
+rg -q 'lid_rules_load' apply-layout.sh
 rg -q 'DisplayConfirmationOverlay' Panel.qml
 rg -q 'keepRequested' DisplayConfirmationOverlay.qml
 rg -q 'revertRequested' DisplayConfirmationOverlay.qml

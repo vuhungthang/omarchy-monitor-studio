@@ -223,3 +223,150 @@ profile_store_import_v1() {
       }]
     }'
 }
+
+# --- Portable profile transfer -------------------------------------------------
+
+# Print a versioned export envelope. Identity evidence is opt-in because it
+# describes physical monitors and should only be included in backups intended
+# for the same hardware.
+profile_store_export() {
+  local id="$1" include_identity="${2:-false}" store now
+  [[ $id =~ ^[A-Za-z0-9._-]+$ ]] || return 2
+  [[ $include_identity == true || $include_identity == false ]] || return 2
+  profile_store_load || return 1
+  store=$(<"$(profile_store_file)")
+  profile_store_has_id "$store" "$id" || return 2
+  now=$(profile_store_iso_now)
+
+  jq -c --arg id "$id" --arg now "$now" --argjson identity "$include_identity" '
+    .profiles[] | select(.id == $id) as $profile
+    | {
+        schemaVersion: 1,
+        kind: "monitor-studio-profile-export",
+        exportedAt: $now,
+        includeIdentity: $identity,
+        profiles: [{
+          name: $profile.name,
+          connectedSet: ($profile.connectedSet // []),
+          topology: ($profile.topology // {}),
+          matchPolicy: (if $identity
+            then ($profile.matchPolicy // {})
+            else {legacyConnectorOnly: true} end)
+        }]
+      }
+  ' <<<"$store"
+}
+
+# Validate a complete import envelope before anything is written.
+profile_store_import_valid() {
+  jq -e '
+    def valid_monitor:
+      (.name | type == "string" and test("^[A-Za-z0-9._:-]+$")) and
+      ((.enabled // true) | type == "boolean") and
+      (if .enabled == false then true else
+        (.x | type == "number") and (.y | type == "number") and
+        (.width | type == "number" and . > 0 and . <= 32768) and
+        (.height | type == "number" and . > 0 and . <= 32768) and
+        (.refreshRate | type == "number" and . > 0 and . <= 1000) and
+        (.scale | type == "number" and . >= 0.5 and . <= 4) and
+        ((.transform // 0) | type == "number" and floor == . and . >= 0 and . <= 7) and
+        (((.vrr // 0) | type == "number") and ((.vrr // 0) | floor == .)
+          and ((.vrr // 0) >= -1 and (.vrr // 0) <= 3))
+      end);
+    .schemaVersion == 1 and
+    .kind == "monitor-studio-profile-export" and
+    ((.includeIdentity // false) | type == "boolean") and
+    (.profiles | type == "array" and length > 0 and length <= 50) and
+    all(.profiles[];
+      (.name | type == "string" and length > 0 and length <= 64
+        and (test("[\u0000-\u001F\u007F]") | not)) and
+      (.connectedSet | type == "array"
+        and all(.[]; type == "string" and test("^[A-Za-z0-9._-]+$"))) and
+      (.topology | type == "object") and
+      (.topology.monitors | type == "array" and length > 0
+        and all(.[]; valid_monitor)) and
+      (((.topology.workspaces // {}) | type == "object")
+        and all((.topology.workspaces // {}) | to_entries[];
+          (.key | test("^([1-9]|10)$")) and
+          (.value | type == "string" and test("^[A-Za-z0-9._:-]+$")))) and
+      (((.topology.anchor // "") | type == "string")
+        and ((.topology.anchor // "") | test("^[A-Za-z0-9._:-]*$"))) and
+      (((.topology.variants // {}) | type == "object")
+        and all((.topology.variants // {}) | to_entries[];
+          (.key | test("^(internal|external|extend|duplicate)$")) and
+          (.value | type == "object") and
+          (.value.monitors | type == "array" and length > 0
+            and all(.[]; valid_monitor)))) and
+      (((.matchPolicy // {}) | type == "object"))
+    )
+  ' >/dev/null <<<"$1"
+}
+
+# Merge an import envelope into the existing store. Prints the new store.
+profile_store_import_profiles() {
+  local envelope="$1" store now base
+  profile_store_import_valid "$envelope" || return 2
+  if [[ -e $(profile_store_file) ]]; then
+    profile_store_load || return 1
+    store=$(<"$(profile_store_file)")
+  else
+    store=$(profile_store_empty)
+  fi
+  now=$(profile_store_iso_now)
+  base=$(date +%s%N)
+
+  jq -c --arg now "$now" --arg base "$base" --argjson import "$envelope" '
+    def unique_name($used; $name; $n):
+      ($name + (if $n == 0 then ""
+        else " (imported" + (if $n == 1 then "" else " " + ($n | tostring) end) + ")"
+        end)) as $candidate
+      | if ($used | index($candidate)) == null
+        then $candidate else unique_name($used; $name; $n + 1) end;
+    (.profiles | map(.name)) as $used0
+    | reduce range(0; ($import.profiles | length)) as $index (
+        {store: ., used: $used0, imported: 0};
+        $import.profiles[$index] as $profile
+        | (.used | unique_name(.; $profile.name; 0)) as $name
+        | {
+            id: ("import-" + $base + "-" + ($index | tostring)),
+            name: $name,
+            connectedSet: ($profile.connectedSet // []),
+            topology: ($profile.topology // {}),
+            matchPolicy: (if (($profile.matchPolicy // {}).identities | type) == "array"
+              then {identities: $profile.matchPolicy.identities}
+              else {legacyConnectorOnly: true} end),
+            createdAt: $now,
+            updatedAt: $now
+          } as $record
+        | {store: (.store | .profiles += [$record]),
+           used: (.used + [$name]),
+           imported: (.imported + 1)}
+      )
+    | .store
+  ' <<<"$store"
+}
+
+# Attach the current display identities to an imported profile without touching
+# the live compositor. Requires the same connector set so saved coordinates and
+# workspace targets still refer to real outputs.
+profile_store_map_current() {
+  local id="$1" snapshot="$2" names="$3" store identities now mapped
+  [[ $id =~ ^[A-Za-z0-9._-]+$ ]] || return 2
+  profile_store_load || return 1
+  store=$(<"$(profile_store_file)")
+  profile_store_has_id "$store" "$id" || return 2
+  identities=$(profile_store_identities "$snapshot") || return 1
+  now=$(profile_store_iso_now)
+
+  mapped=$(jq -c --arg id "$id" --argjson names "$names" \
+    --argjson identities "$identities" --arg now "$now" '
+    .profiles |= map(if .id == $id then
+      . + {
+        connectedSet: $names,
+        matchPolicy: {identities: $identities},
+        updatedAt: $now
+      }
+      else . end)
+  ' <<<"$store") || return 1
+  profile_store_save "$mapped"
+}

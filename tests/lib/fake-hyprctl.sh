@@ -22,6 +22,22 @@ if [[ $1 == monitors ]]; then
   cat "$HYPRCTL_MONITORS"
   exit 0
 fi
+if [[ $1 == workspaces ]]; then
+  if [[ -n ${HYPRCTL_WORKSPACES:-} && -r ${HYPRCTL_WORKSPACES} ]]; then
+    cat "$HYPRCTL_WORKSPACES"
+  else
+    printf '[]\n'
+  fi
+  exit 0
+fi
+if [[ $1 == workspacerules ]]; then
+  if [[ -n ${HYPRCTL_WORKSPACERULES:-} && -r ${HYPRCTL_WORKSPACERULES} ]]; then
+    cat "$HYPRCTL_WORKSPACERULES"
+  else
+    printf '[]\n'
+  fi
+  exit 0
+fi
 if [[ $1 == eval ]]; then
   if [[ -n ${HYPRCTL_EVAL_DELAY:-} ]]; then sleep "$HYPRCTL_EVAL_DELAY"; fi
   printf '%s\n' "eval $2" >>"$HYPRCTL_LOG"
@@ -33,6 +49,19 @@ if [[ $1 == eval ]]; then
   before_state=$(mktemp)
   cp "$HYPRCTL_MONITORS" "$before_state"
   printf '%s\n' "$2" | sed 's/; /\n/g' | while IFS= read -r stmt; do
+    if grep -q '^hl.workspace_rule(' <<<"$stmt"; then
+      ws=$(sed -n 's/.*workspace = "\([^"]*\)".*/\1/p' <<<"$stmt")
+      mon=$(sed -n 's/.*monitor = "\([^"]*\)".*/\1/p' <<<"$stmt")
+      if [[ -n ${HYPRCTL_WORKSPACERULES:-} && -n $ws && -n $mon ]]; then
+        if [[ ! -f $HYPRCTL_WORKSPACERULES ]]; then printf '[]\n' >"$HYPRCTL_WORKSPACERULES"; fi
+        jq --arg ws "$ws" --arg mon "$mon" \
+          'map(select((.workspaceString // .workspace | tostring) != $ws))
+           + [{workspaceString: $ws, monitor: $mon}]' \
+          "$HYPRCTL_WORKSPACERULES" >"$HYPRCTL_WORKSPACERULES.tmp" \
+          && mv "$HYPRCTL_WORKSPACERULES.tmp" "$HYPRCTL_WORKSPACERULES"
+      fi
+      continue
+    fi
     grep -q '^hl.monitor(' <<<"$stmt" || continue
     out=$(sed -n 's/.*output = "\([^"]*\)".*/\1/p' <<<"$stmt")
     [[ -n $out ]] || continue

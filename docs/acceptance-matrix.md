@@ -38,6 +38,13 @@ failure cases so release verification does not alter the live desktop.
 | Saved-profile change summary lists mode, scale, rotation, position and workspace differences | `tests/layout-model.test.js` including QML array-like payloads; `qmllint` | Pass (automated; live UI smoke-tested) |
 | Saved-profile preview requires an exact trusted set, creates a topology transaction, and carries the selected profile ID through recovery | `tests/profile-preview.test.sh` with stateful fake compositor; `tests/profile-matching.test.js` per-profile statuses | Pass (automated fake compositor) |
 | Keep updates the selected profile and preference; matching layout is a no-op; different or legacy sets are refused | `tests/profile-preview.test.sh`; live two-profile Preview/Keep smoke test | Pass (automated and live smoke, not full hardware certification) |
+| Keyboard picker lists only exact, strongly identified profiles and previews with the normal transaction | `tests/switch-features.test.js`; `tests/profile-preview.test.sh`; QML wiring | Pass (automated seams) |
+| Edge/center guides and snap bypass preserve precise keyboard nudges | `tests/layout-model.test.js`, `tests/switch-features.test.js` | Pass (automated) |
+| Undo previews the previous topology/workspaces, survives Revert and timeout, is consumed by Keep, and rejects stale state | `tests/undo-last.test.sh` with stateful fake compositor | Pass (automated fake compositor) |
+| Bounded event journal records settled outcomes, rejects unknown types, and recovers from corruption | `tests/undo-last.test.sh`, `tests/event-journal.test.sh`; sanitized-report tests | Pass (automated) |
+| Export/import validates whole files, allocates fresh IDs, de-duplicates names, and maps identities without applying | `tests/profile-transfer.test.sh` | Pass (automated) |
+| Lid rule chooses open/closed profiles per trusted set, respects the per-lid fence, and refuses a closed lid without external output | `tests/lid-vrr.test.sh` with injected lid state | Pass (automated fake compositor) |
+| Per-display VRR is validated, applied and restored through preview/revert; old profiles omit the policy | `tests/lid-vrr.test.sh`, `tests/switch-features.test.js` | Pass (automated fake compositor; physical VRR readback pending) |
 
 ### Required manual checks before release
 
@@ -58,6 +65,24 @@ failure cases so release verification does not alter the live desktop.
   other to timeout and verify the prior layout and preference survive. Repeat
   after a dock/undock and with an identical serial-less monitor pair.
 - Visually verify compact/full-screen layout, scrolling and keyboard focus.
+- Exercise the profile picker with no matches, one match, the active profile, a
+  disconnect while open, and staged edits. Confirm Escape never applies.
+- Drag mixed-scale and portrait displays until edge/center guides appear; verify
+  `S` bypass and arrow-key nudges. Confirm the dropped position equals the
+  previewed position.
+- Keep a layout, then Undo it; leave another Undo preview to time out and verify
+  the entry survives. Change the connected set or a display manually and verify
+  the entry becomes stale instead of applying.
+- Export with and without identity, import on the same and a different connector
+  set, and map only when the connector set matches. Verify a corrupt file saves
+  nothing.
+- With a real lid switch, test dock/undock closed-lid, suspend/resume, unknown
+  lid state, and a reverted lid preview staying dismissed until a real change.
+- On VRR-capable and non-capable outputs, verify that the control is hidden when
+  Hyprland reports no VRR state. Check that Off/On/Fullscreen/Global applies,
+  Revert restores the prior profile policy, and a rejected setting rolls back.
+  Per-output policy readback is limited to the active profile's saved value
+  because Hyprland exposes current VRR state, not policy, in monitor JSON.
 
 No full hardware acceptance was performed for this implementation. A live
 two-profile Preview/Keep smoke test was run on one internal display and the

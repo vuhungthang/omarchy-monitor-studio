@@ -26,6 +26,7 @@ BorderSurface {
   property bool dragStarted: false
 
   signal dragBegan()
+  signal dragMoved(string name, real canvasX, real canvasY)
   signal dragFinished(string name, real canvasX, real canvasY)
   signal pointerSelected()
   signal monitorSelected()
@@ -161,6 +162,7 @@ BorderSurface {
     onActiveTranslationChanged: if (active && tile.dragStarted) {
       tile.stagedDropX = tile.dragStartX + activeTranslation.x
       tile.stagedDropY = tile.dragStartY + activeTranslation.y
+      tile.dragMoved(tile.display.name, tile.stagedDropX, tile.stagedDropY)
     }
   }
 }

@@ -6,10 +6,13 @@ runtime_base="${XDG_RUNTIME_DIR:-/tmp}"
 runtime_root="$runtime_base/omarchy-monitor-studio"
 state_root="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/monitor-studio"
 layout_file="$state_root/layout.json"
+undo_file="$state_root/undo.json"
 script_path=$(readlink -f "$0")
 script_dir=$(cd "$(dirname "$0")" && pwd)
 source "$script_dir/monitor-snapshot-lib.sh"
 source "$script_dir/profile-store-lib.sh"
+source "$script_dir/event-journal-lib.sh"
+source "$script_dir/lid-rules-lib.sh"
 
 validate_id() {
   [[ ${1:-} =~ ^[A-Za-z0-9._-]+$ ]]
@@ -71,7 +74,10 @@ validate_payload() {
         (.height | type == "number" and floor == . and . > 0 and . <= 32768) and
         (.refreshRate | type == "number" and . > 0 and . <= 1000) and
         (.scale | type == "number" and . >= 0.5 and . <= 4) and
-        ((.transform // 0) | type == "number" and floor == . and . >= 0 and . <= 7)
+        ((.transform // 0) | type == "number" and floor == . and . >= 0 and . <= 7) and
+        (((.vrr // null) == null) or
+          ((.vrr | type == "number") and (.vrr | floor == .)
+            and (.vrr >= -1 and .vrr <= 3)))
       end)
     ) and
     all($payload[];
@@ -94,7 +100,7 @@ validate_workspace_payload() {
 apply_payload() {
   local payload="$1"
   local lua_code="" mirror_code=""
-  local statement name x y width height refresh scale transform mirror error
+  local statement name x y width height refresh scale transform mirror vrr error
 
   while IFS= read -r name; do
     statement="hl.monitor({ output = \"$name\", disabled = true })"
@@ -102,11 +108,18 @@ apply_payload() {
     lua_code+="$statement"
   done < <(jq -r '.[] | select(.enabled == false) | .name' <<<"$payload")
 
-  while IFS=$'\t' read -r name x y width height refresh scale transform mirror; do
+  while IFS=$'\t' read -r name x y width height refresh scale transform mirror vrr; do
+    # Bash IFS collapses consecutive tab delimiters, so empty middle fields are
+    # encoded as "-" by the producer below and normalized here.
+    [[ $mirror == - ]] && mirror=""
+    [[ $vrr == - ]] && vrr=""
     statement="hl.monitor({ output = \"$name\", disabled = false, mode = \"${width}x${height}@${refresh}\", position = \"${x}x${y}\", scale = ${scale}, transform = ${transform}"
     # Runtime monitor updates are patch-like: omitting mirror preserves an
     # existing relationship. Always send the empty value when unmirroring.
     statement+=", mirror = \"${mirror:-}\""
+    # VRR is optional and only sent when a profile or staged change explicitly
+    # carries it. Older profiles therefore keep the compositor's current policy.
+    [[ -z ${vrr:-} ]] || statement+=", vrr = ${vrr}"
     statement+=" })"
     if [[ -n ${mirror:-} ]]; then
       [[ -z $mirror_code ]] || mirror_code+="; "
@@ -117,7 +130,10 @@ apply_payload() {
     fi
   done < <(jq -r '.[] | select(.enabled != false)
                    | [.name, .x, .y, .width, .height, .refreshRate, .scale,
-                      (.transform // 0), (.mirrorOf // "")] | @tsv' <<<"$payload")
+                      (.transform // 0),
+                      (if (.mirrorOf // "") == "" then "-" else .mirrorOf end),
+                      (if (.vrr // "") == "" then "-" else (.vrr | tostring) end)]
+                   | @tsv' <<<"$payload")
 
   # Hyprland must enumerate a mirror source before resolving followers to it.
   # Apply ordinary/source outputs first, then mirrored outputs in a second
@@ -155,6 +171,35 @@ apply_workspace_payload() {
 
 current_connected_names() {
   monitor_snapshot | jq -c '[.topology[].name] | sort'
+}
+
+# Best-effort live workspace ownership used to build Undo snapshots. Rules are
+# authoritative; active workspaces fill in the rest. Missing compositor data is
+# treated as an empty map rather than blocking the display transaction.
+current_active_profile_id() {
+  if profile_store_load; then
+    jq -r '.activeProfileId // ""' <"$(profile_store_file)"
+  fi
+}
+
+capture_workspace_payload() {
+  local rules workspaces
+  rules=$(hyprctl workspacerules -j 2>/dev/null || printf '[]')
+  workspaces=$(hyprctl workspaces -j 2>/dev/null || printf '[]')
+  jq -cn --argjson rules "$rules" --argjson workspaces "$workspaces" '
+    def validMonitor($value):
+      ($value | type == "string" and test("^[A-Za-z0-9._:-]+$"));
+    def assignments($items; $field):
+      [($items // [])[] | . as $item
+        | (if $field == "rule" then ($item.workspaceString // $item.workspace)
+           else $item.name end) as $workspace
+        | ($item.monitor // "") as $monitor
+        | select(($workspace | type) == "string"
+            and ($workspace | test("^([1-9]|10)$")) and validMonitor($monitor))
+        | {key: $workspace, value: $monitor}];
+    ((assignments($workspaces; "workspace") | from_entries)
+      + (assignments($rules; "rule") | from_entries))
+  '
 }
 
 # Validate a proposed payload against a fresh snapshot. Prints a reasons
@@ -216,6 +261,8 @@ reconcile_actual() {
               | (if $mirror != ($p.mirrorOf // "")
                  then $record + {mirrorOf: (if $mirror == "" then null else $mirror end)}
                  else $record end) as $record
+              | (if ($p.vrr // null) == null then $record
+                 else $record + {vrr: $p.vrr} end) as $record
               | {
                   record: $record,
                   reasons: (
@@ -265,6 +312,12 @@ topology_matches_snapshot() {
         and ((($actual.scale // 1) - $saved.scale) | fabs) <= 0.005
         and ($actual.transform // 0) == ($saved.transform // 0)
         and ($actual.mirrorOf // "") == ($saved.mirrorOf // "")
+        # Hyprland reports the current VRR state as a boolean, not the
+        # per-output policy. Match on/off; an inherited (-1) policy is always
+        # considered matched because its effective value is global.
+        and (if ($saved.vrr // null) == null or ($saved.vrr // null) == -1 then true
+             elif $saved.vrr == 0 then ($actual.vrr == 0 or $actual.vrrState == false)
+             else (($actual.vrr // 0) >= 1 or $actual.vrrState == true) end)
       end;
     ($snapshot.topology | map({key: .name, value: .}) | from_entries) as $live
     | ([$payload[].name] | sort) == ([$snapshot.topology[].name] | sort)
@@ -335,6 +388,7 @@ recovery_payload_for_snapshot() {
            width: $mode.width, height: $mode.height,
            refreshRate: $mode.refreshRate, scale: ($entry.scale // 1),
            transform: ($entry.transform // 0), mirrorOf: ($entry.mirrorOf // null)}
+        + (if ($entry.vrr // null) == null then {} else {vrr: $entry.vrr} end)
       end;
     def supports($prior; $entry):
       [($entry.modes // [])[] | parsedMode(.)
@@ -435,6 +489,148 @@ persist_state() {
   rm -f "$layout_file"
 }
 
+# --- Single-entry Undo --------------------------------------------------------
+
+write_undo_entry() {
+  local previous="$1" previous_ws="$2" confirmed="$3" confirmed_ws="$4"
+  local anchor="${5:-}" previous_active="${6:-}"
+  local snapshot names identities now stage
+
+  [[ -n $previous_ws ]] || previous_ws='{}'
+  [[ -n $confirmed_ws ]] || confirmed_ws='{}'
+  # A no-op Keep must not erase an older useful Undo entry.
+  if jq -en --argjson a "$previous" --argjson b "$confirmed" \
+      --argjson aw "$previous_ws" --argjson bw "$confirmed_ws" \
+      '$a == $b and $aw == $bw' >/dev/null; then
+    return 0
+  fi
+
+  snapshot=$(monitor_snapshot) || return 1
+  names=$(jq -c '[.topology[].name] | sort' <<<"$snapshot")
+  identities=$(profile_store_identities "$snapshot") || return 1
+  now=$(profile_store_iso_now)
+
+  umask 077
+  mkdir -p "$state_root"
+  stage=$(mktemp "$state_root/.undo.XXXXXX") || return 1
+  if jq -cn --argjson previous "$previous" --argjson previousWs "$previous_ws" \
+      --argjson confirmed "$confirmed" --argjson confirmedWs "$confirmed_ws" \
+      --arg anchor "$anchor" --arg previousActive "$previous_active" \
+      --argjson names "$names" \
+      --argjson identities "$identities" --arg now "$now" '
+      {
+        schemaVersion: 1,
+        capturedAt: $now,
+        connectedSet: $names,
+        identities: $identities,
+        anchor: $anchor,
+        previousActiveProfileId: $previousActive,
+        previousTopology: $previous,
+        previousWorkspaces: $previousWs,
+        confirmedTopology: $confirmed,
+        confirmedWorkspaces: $confirmedWs
+      }
+    ' >"$stage"; then
+    mv "$stage" "$undo_file"
+  else
+    rm -f "$stage"
+    return 1
+  fi
+}
+
+undo_status() {
+  local entry snapshot names current current_ws
+  if [[ ! -r $undo_file ]]; then
+    printf '%s\n' '{"available":false,"reason":"No confirmed layout is available to undo."}'
+    return 0
+  fi
+  if ! jq -e '
+    .schemaVersion == 1 and
+    (.connectedSet | type == "array") and
+    (.previousTopology | type == "array" and length > 0) and
+    (.confirmedTopology | type == "array" and length > 0) and
+    (.previousWorkspaces | type == "object") and
+    (.confirmedWorkspaces | type == "object")
+  ' "$undo_file" >/dev/null 2>&1; then
+    printf '%s\n' '{"available":false,"reason":"Saved Undo entry is unreadable."}'
+    return 0
+  fi
+  entry=$(<"$undo_file")
+  snapshot=$(monitor_snapshot) || {
+    printf '%s\n' '{"available":false,"reason":"Could not inspect the connected displays."}'
+    return 0
+  }
+  names=$(jq -c '[.topology[].name] | sort' <<<"$snapshot")
+  if [[ $(jq -c '.connectedSet | sort' <<<"$entry") != "$names" ]]; then
+    printf '%s\n' '{"available":false,"reason":"The connected display set changed since this layout was confirmed."}'
+    return 0
+  fi
+  current=$(snapshot_payload "$snapshot") || {
+    printf '%s\n' '{"available":false,"reason":"Could not read the current display layout."}'
+    return 0
+  }
+  current_ws=$(capture_workspace_payload 2>/dev/null || printf '{}')
+
+  jq -cn --argjson entry "$entry" --argjson current "$current" \
+    --argjson currentWs "$current_ws" '
+    def withoutVrr: map(del(.vrr));
+    (($current | withoutVrr) == ($entry.confirmedTopology | withoutVrr)
+      and $currentWs == $entry.confirmedWorkspaces) as $confirmedActive
+    | (($current | withoutVrr) == ($entry.previousTopology | withoutVrr)
+      and $currentWs == $entry.previousWorkspaces) as $alreadyUndone
+    | if $confirmedActive then
+        {available: true, reason: "",
+         label: "Restore the layout from before this change.",
+         capturedAt: $entry.capturedAt}
+      elif $alreadyUndone then
+        {available: false, reason: "This layout has already been undone."}
+      else
+        {available: false,
+         reason: "The display layout changed since this change was saved."}
+      end
+  '
+}
+
+# Preview the previous layout through the normal confirmation transaction. The
+# entry is consumed only when that preview is Kept.
+undo_last_layout() {
+  local origin_screen="${1:-}" origin_workspace="${2:-0}"
+  local current_workspaces="${3:-}" entry available snapshot previous id store="" undo_monitors
+
+  [[ -z $origin_screen || $origin_screen =~ ^[A-Za-z0-9._:-]+$ ]] || return 2
+  [[ $origin_workspace =~ ^[0-9]+$ ]] || return 2
+  [[ -z $current_workspaces ]] || validate_workspace_payload "$current_workspaces" || return 2
+
+  available=$(undo_status) || return 1
+  if [[ $(jq -r '.available' <<<"$available") != true ]]; then
+    jq -r '.reason' <<<"$available" >&2
+    return 7
+  fi
+  entry=$(<"$undo_file")
+  snapshot=$(monitor_snapshot) || return 2
+  previous=$(snapshot_payload "$snapshot") || return 2
+  undo_monitors=$(jq -c '.previousTopology' <<<"$entry")
+  if profile_store_load; then
+    store=$(<"$(profile_store_file)")
+    previous=$(enrich_vrr_from_active_profile "$previous" "$store") || return 2
+    undo_monitors=$(enrich_vrr_missing_from_active_profile "$undo_monitors" "$store") || return 2
+  fi
+
+  validate_payload "$undo_monitors" \
+    && validate_workspace_payload "$(jq -c '.previousWorkspaces // {}' <<<"$entry")" || {
+    echo "The saved Undo layout is no longer valid" >&2
+    return 2
+  }
+
+  id="undo-$(date +%s%N)"
+  event_journal_append restore undo-preview "Undo preview started"
+  preview_layout "$id" "$undo_monitors" "$previous" \
+    "$(jq -c '.previousWorkspaces // {}' <<<"$entry")" topology \
+    "$(jq -r '.anchor // ""' <<<"$entry")" "" "$origin_screen" "$origin_workspace" || return
+  printf '%s\n' '1' >"$runtime_root/$id/undo-entry"
+  printf '{"status":"preview","transactionId":"%s"}\n' "$id"
+}
+
 apply_profile_topology() {
   local profile="$1" snapshot="${2:-}"
   local monitors workspaces
@@ -450,13 +646,51 @@ apply_profile_topology() {
   apply_workspace_payload "$workspaces"
 }
 
+# Hyprland does not report the per-output VRR policy. When the active profile
+# records one, use it as the best available readback for the before-state so
+# Revert, timeout and automatic recovery can restore the confirmed policy.
+enrich_vrr_from_active_profile() {
+  local previous="$1" store="$2"
+  [[ -n $store ]] || {
+    printf '%s\n' "$previous"
+    return 0
+  }
+  jq -c --argjson previous "$previous" --argjson store "$store" '
+    ([$store.profiles[] | select(.id == $store.activeProfileId)][0]
+      .topology.monitors // []) as $monitors
+    | ($monitors | map(select((.vrr // null) != null)
+        | {key: .name, value: .vrr}) | from_entries) as $policies
+    | $previous | map(if $policies[.name] != null
+        then . + {vrr: $policies[.name]} else . end)
+  ' <<<"$previous"
+}
+
+# A saved profile that predates VRR must not reset the current policy. Fill
+# only missing policy fields from the best available active-profile readback.
+enrich_vrr_missing_from_active_profile() {
+  local proposed="$1" store="$2"
+  [[ -n $store ]] || {
+    printf '%s\n' "$proposed"
+    return 0
+  }
+  jq -c --argjson proposed "$proposed" --argjson store "$store" '
+    ([$store.profiles[] | select(.id == $store.activeProfileId)][0]
+      .topology.monitors // []) as $monitors
+    | ($monitors | map(select((.vrr // null) != null)
+        | {key: .name, value: .vrr}) | from_entries) as $policies
+    | $proposed | map(if (.vrr // null) == null and $policies[.name] != null
+        then . + {vrr: $policies[.name]} else . end)
+  ' <<<"$proposed"
+}
+
 # Turn a normalized snapshot into the payload shape used for previews and
 # persisted profiles, preserving disabled outputs.
 snapshot_payload() {
   jq -c '[.topology[] | if .enabled == false then {name, enabled:false} else
     . as $t | (.mode | capture("^(?<w>[0-9]+)x(?<h>[0-9]+)@(?<r>[0-9.]+)$")) as $m
     | {name:$t.name,x:$t.x,y:$t.y,width:($m.w|tonumber),height:($m.h|tonumber),refreshRate:($m.r|tonumber),scale:$t.scale,transform:$t.transform}
-      + (if $t.mirrorOf then {mirrorOf:$t.mirrorOf} else {} end) end]' <<<"$1"
+      + (if $t.mirrorOf then {mirrorOf:$t.mirrorOf} else {} end)
+      + (if ($t.vrr // null) == null then {} else {vrr:$t.vrr} end) end]' <<<"$1"
 }
 
 # Automatic restoration is a preview, never an implicit Keep. The runtime
@@ -464,25 +698,69 @@ snapshot_payload() {
 # Observing a different connected set re-arms it, even when that set is unknown
 # or editing/busy prevents restoration. Skipped generations are not retried.
 auto_restore_layout() {
-  local expected="$1" permission="$2" snapshot generation status store profile monitors previous id
+  local expected="$1" permission="$2" lid="${3:-}"
+  local snapshot generation fence status store profile monitors previous id
+  local names rules chosen filtered reason
   snapshot=$(monitor_snapshot) || return 2
   generation=$(jq -r .hardwareGeneration <<<"$snapshot")
   [[ $generation == "$expected" ]] || return 0
-  [[ ! -f $runtime_root/auto-generation || $(<"$runtime_root/auto-generation") != "$generation" ]] || return 0
-  printf '%s\n' "$generation" >"$runtime_root/auto-generation"
+  fence=$generation
+  [[ -z $lid ]] || fence="$generation:$lid"
+  [[ ! -f $runtime_root/auto-generation || $(<"$runtime_root/auto-generation") != "$fence" ]] || return 0
+  printf '%s\n' "$fence" >"$runtime_root/auto-generation"
   [[ $permission == allow ]] || return 0
   has_active_transaction && return 0
   profile_store_load || return 0
   store=$(<"$(profile_store_file)")
-  status=$(profile_store_status "$store" "$snapshot") || return 2
-  jq -e '.status == "exact" and .legacyConnectorOnly == false and (.matches | length > 0) and all(.matches[]; .status == "exact")' <<<"$status" >/dev/null || return 0
-  profile=$(jq -c --arg id "$(jq -r .profileId <<<"$status")" '.profiles[] | select(.id == $id)' <<<"$store")
-  monitors=$(jq -c .topology.monitors <<<"$profile")
+
+  chosen=""
+  if [[ -n $lid ]]; then
+    names=$(jq -c '[.topology[].name] | sort' <<<"$snapshot")
+    if lid_rules_load; then
+      rules=$(<"$(lid_rules_file)")
+      if [[ $(jq -r '.enabled' <<<"$rules") == true ]]; then
+        chosen=$(lid_rule_profile_id "$rules" "$names" "$lid")
+        if [[ -z $chosen ]]; then
+          event_journal_append lid no-profile "Lid rule has no usable profile for the current state"
+          return 0
+        fi
+        filtered=$(jq -c --arg id "$chosen" '
+          {schemaVersion, activeProfileId: $id,
+           profiles: [.profiles[] | select(.id == $id)]}
+        ' <<<"$store")
+        status=$(profile_store_status "$filtered" "$snapshot") || return 2
+        reason=$(jq -r '.status' <<<"$status")
+        if [[ $(jq -r '.legacyConnectorOnly' <<<"$status") == true || $reason != exact ]]; then
+          event_journal_append lid not-exact "Lid rule profile is not an exact display match"
+          return 0
+        fi
+        profile=$(jq -c --arg id "$chosen" '.profiles[] | select(.id == $id)' <<<"$store")
+        monitors=$(jq -c .topology.monitors <<<"$profile")
+        if [[ $lid == closed ]] && ! lid_profile_output_is_usable "$monitors"; then
+          event_journal_append lid no-external "Closed-lid rule has no enabled external output"
+          return 0
+        fi
+        event_journal_append lid rule-applied "Lid rule selected a saved profile"
+      fi
+    fi
+  fi
+
+  if [[ -z $chosen ]]; then
+    status=$(profile_store_status "$store" "$snapshot") || return 2
+    jq -e '.status == "exact" and .legacyConnectorOnly == false and (.matches | length > 0) and all(.matches[]; .status == "exact")' <<<"$status" >/dev/null || return 0
+    chosen=$(jq -r .profileId <<<"$status")
+    profile=$(jq -c --arg id "$chosen" '.profiles[] | select(.id == $id)' <<<"$store")
+    monitors=$(jq -c .topology.monitors <<<"$profile")
+  fi
+
+  monitors=$(enrich_vrr_missing_from_active_profile "$monitors" "$store") || return 2
   topology_matches_snapshot "$monitors" "$snapshot" && return 0
   validate_proposal "$monitors" "$snapshot" || return 0
   previous=$(snapshot_payload "$snapshot") || return 2
+  previous=$(enrich_vrr_from_active_profile "$previous" "$store") || return 2
   id="auto-$(date +%s%N)"
   preview_layout "$id" "$monitors" "$previous" "$(jq -c '.topology.workspaces // {}' <<<"$profile")" topology "$(jq -r '.topology.anchor // ""' <<<"$profile")" "" "" 0 "$generation" || return
+  event_journal_append restore auto-preview "Automatic profile restore previewed"
   # Installed omarchy-notification-send supports ONE persisted argv click
   # action, not action buttons. Use two explicit, independently actionable
   # entries. Neither dismissing nor opening a notification confirms anything.
@@ -501,17 +779,19 @@ auto_restore_layout() {
 profile_preview_layout() {
   local id="$1" origin_screen="${2:-}" origin_workspace="${3:-0}"
   local current_workspaces="${4:-}" store profile snapshot filtered status
-  local monitors workspaces anchor previous transaction_id reason
+  local monitors workspaces anchor previous transaction_id reason vrr_change
 
   [[ -z $origin_screen || $origin_screen =~ ^[A-Za-z0-9._:-]+$ ]] || return 2
   [[ $origin_workspace =~ ^[0-9]+$ ]] || return 2
   [[ -z $current_workspaces ]] || validate_workspace_payload "$current_workspaces" || return 2
 
   if [[ ! -e $(profile_store_file) ]]; then
+    event_journal_append profile no-profiles "Profile preview refused: no saved profiles"
     echo "No saved display profiles yet" >&2
     return 3
   fi
   profile_store_load || {
+    event_journal_append profile unreadable "Profile preview refused: store unreadable"
     echo "Saved display profile store is unreadable; nothing was applied" >&2
     return 3
   }
@@ -530,16 +810,19 @@ profile_preview_layout() {
   ' <<<"$store")
   status=$(profile_store_status "$filtered" "$snapshot") || return 1
   if [[ $(jq -r '.legacyConnectorOnly' <<<"$status") == true ]]; then
+    event_journal_append profile legacy "Profile preview refused: identity evidence missing"
     echo "This profile predates display identity tracking. Save it again from the current displays before previewing." >&2
     return 7
   fi
   reason=$(jq -r '.status' <<<"$status")
   if [[ $reason != exact ]]; then
+    event_journal_append profile "not-exact" "Profile preview refused: ${reason} display match"
     echo "This profile is a ${reason} match, not an exact match for the connected displays. Preview requires an exact, strongly identified display set." >&2
     return 7
   fi
 
   monitors=$(jq -c '.topology.monitors' <<<"$profile")
+  monitors=$(enrich_vrr_missing_from_active_profile "$monitors" "$store") || return 2
   workspaces=$(jq -c '.topology.workspaces // {}' <<<"$profile")
   anchor=$(jq -r '.topology.anchor // ""' <<<"$profile")
   validate_payload "$monitors" && validate_workspace_payload "$workspaces" || {
@@ -547,20 +830,34 @@ profile_preview_layout() {
     return 2
   }
 
+  vrr_change=$(jq -cn --argjson requested "$monitors" --argjson store "$store" '
+    ([$store.profiles[] | select(.id == $store.activeProfileId)][0]
+      .topology.monitors // []) as $active
+    | ($active | map(select((.vrr // null) != null)
+        | {key: .name, value: .vrr}) | from_entries) as $policies
+    | any($requested[];
+        ($policies[.name] // null) != null and (.vrr // null) != null
+        and $policies[.name] != .vrr)
+  ')
   if topology_matches_snapshot "$monitors" "$snapshot" \
+      && [[ $vrr_change != true ]] \
       && [[ -z $current_workspaces || $workspaces == '{}' \
             || $(jq -en --argjson a "$workspaces" --argjson b "$current_workspaces" \
                  '$a == $b') == true ]]; then
     profile_store_select "$id" || return 1
+    event_journal_append profile no-op "Saved profile already matched the live layout"
     printf '%s\n' '{"status":"noop"}'
     return 0
   fi
 
   validate_proposal "$monitors" "$snapshot" || {
+    event_journal_append profile unavailable "Profile preview refused: mode unavailable"
     echo "This profile uses a mode or output that is not available right now" >&2
     return 7
   }
   previous=$(snapshot_payload "$snapshot") || return 2
+  previous=$(enrich_vrr_from_active_profile "$previous" "$store") || return 2
+  event_journal_append profile exact "Profile preview started for an exact display match"
   transaction_id="profile-$(date +%s%N)"
   preview_layout "$transaction_id" "$monitors" "$previous" "$workspaces" \
     topology "$anchor" "" "$origin_screen" "$origin_workspace" || return
@@ -618,10 +915,12 @@ restore_layout_locked() {
 cleanup_transaction() {
   local transaction_dir="$1"
   rm -f "$transaction_dir/proposed.json" "$transaction_dir/previous.json" \
-    "$transaction_dir/workspaces.json" "$transaction_dir/expires-at" \
+    "$transaction_dir/workspaces.json" "$transaction_dir/previous-workspaces.json" \
+    "$transaction_dir/base-active-profile" "$transaction_dir/expires-at" \
     "$transaction_dir/scope" "$transaction_dir/version" "$transaction_dir/anchor.json" \
     "$transaction_dir/variant.json" "$transaction_dir/origin-screen" \
     "$transaction_dir/origin-workspace" "$transaction_dir/profile-id" \
+    "$transaction_dir/undo-entry" \
     "$transaction_dir/base-hardware-generation" "$transaction_dir/base-snapshot-generation"
   rmdir "$transaction_dir/claim" 2>/dev/null || true
   rmdir "$transaction_dir" 2>/dev/null || true
@@ -736,7 +1035,7 @@ preview_layout() {
   local expected_generation="${10:-}"
   local duration="${LAYOUT_CONFIRM_SECONDS:-15}"
   local transaction_dir="$runtime_root/$transaction_id"
-  local snapshot
+  local snapshot previous_workspaces base_active
 
   [[ $scope =~ ^(layout|settings|topology)$ && $duration =~ ^[0-9]+$ ]] || return 2
   [[ -z $anchor || $anchor =~ ^[A-Za-z0-9._:-]+$ ]] || return 2
@@ -770,9 +1069,13 @@ preview_layout() {
     echo "Proposed display layout is not applicable to the current outputs" >&2
     return 7
   fi
+  previous_workspaces=$(capture_workspace_payload 2>/dev/null || printf '{}')
+  base_active=$(current_active_profile_id 2>/dev/null || true)
   printf '%s\n' "$proposed" >"$transaction_dir/proposed.json"
   printf '%s\n' "$previous" >"$transaction_dir/previous.json"
   printf '%s\n' "$workspaces" >"$transaction_dir/workspaces.json"
+  printf '%s\n' "$previous_workspaces" >"$transaction_dir/previous-workspaces.json"
+  printf '%s\n' "$base_active" >"$transaction_dir/base-active-profile"
   printf '%s\n' '2' >"$transaction_dir/version"
   printf '%s\n' "$anchor" >"$transaction_dir/anchor.json"
   printf '%s\n' "$variant" >"$transaction_dir/variant.json"
@@ -783,6 +1086,7 @@ preview_layout() {
   printf '%s\n' "$origin_screen" >"$transaction_dir/origin-screen"
   printf '%s\n' "$origin_workspace" >"$transaction_dir/origin-workspace"
   if ! apply_payload "$proposed"; then
+    event_journal_append preview failed "Preview apply was rejected"
     cleanup_transaction "$transaction_dir"
     trap - RETURN
     return 1
@@ -790,6 +1094,7 @@ preview_layout() {
   local applied_snapshot
   if ! applied_snapshot=$(wait_for_mirror_topology "$proposed"); then
     echo "Compositor did not resolve the requested mirror topology; preview reverted" >&2
+    event_journal_append preview failed "Mirror topology was not resolved"
     apply_payload_settled "$previous" >/dev/null 2>&1 \
       || hyprctl reload >/dev/null 2>&1 || true
     cleanup_transaction "$transaction_dir"
@@ -814,10 +1119,13 @@ keep_layout() {
   [[ -f $transaction_dir/proposed.json && -f $transaction_dir/previous.json ]] || return 4
   claim_transaction "$transaction_dir" || return 5
 
-  local proposed previous workspaces anchor variant base_hardware snapshot confirmed
+  local proposed previous workspaces previous_workspaces anchor variant base_hardware snapshot confirmed
+  local confirmed_payload confirmed_workspaces base_active previous_active
   proposed=$(<"$transaction_dir/proposed.json")
   previous=$(<"$transaction_dir/previous.json")
   workspaces=$(<"$transaction_dir/workspaces.json")
+  previous_workspaces=$(cat "$transaction_dir/previous-workspaces.json" 2>/dev/null || printf '{}')
+  base_active=$(cat "$transaction_dir/base-active-profile" 2>/dev/null || true)
   anchor=$(<"$transaction_dir/anchor.json")
   variant=$(cat "$transaction_dir/variant.json" 2>/dev/null || true)
   base_hardware=$(<"$transaction_dir/base-hardware-generation")
@@ -844,17 +1152,44 @@ keep_layout() {
     return 1
   fi
 
+  # Keeping an Undo restores the reconnect preference recorded with the entry.
+  # Do this before persistence so the profile that was active briefly is left
+  # untouched instead of being rewritten with the previous layout.
+  undo_entry_present=false
+  previous_active=""
+  if [[ -f $transaction_dir/undo-entry ]]; then
+    undo_entry_present=true
+    previous_active=$(jq -r '.previousActiveProfileId // ""' "$undo_file" 2>/dev/null || true)
+    if validate_id "$previous_active" && profile_store_load \
+        && profile_store_has_id "$(<"$(profile_store_file)")" "$previous_active"; then
+      profile_choice="update-profile"
+      source_profile_id="$previous_active"
+    fi
+  fi
+
   # Keep persists only the confirmed, re-enumerated result.
   snapshot=$(monitor_snapshot)
   confirmed=$(reconcile_actual "$proposed" "$snapshot" "$previous")
   if [[ $(jq '.reasons | length' <<<"$confirmed") -gt 0 ]]; then
     jq -c '.reasons' <<<"$confirmed" >&2
   fi
-  if ! persist_state "$(jq -c .payload <<<"$confirmed")" "$workspaces" \
+  confirmed_payload=$(jq -c .payload <<<"$confirmed")
+  if ! persist_state "$confirmed_payload" "$workspaces" \
       "$profile_choice" "$source_profile_id" "$anchor" "$variant"; then
     rmdir "$transaction_dir/claim" 2>/dev/null || true
     return 1
   fi
+
+  # A Kept Undo preview consumes the entry. Every other Keep records one new
+  # recovery entry from the state that existed before this confirmation.
+  if [[ $undo_entry_present == true ]]; then
+    rm -f "$undo_file"
+  else
+    confirmed_workspaces=$(capture_workspace_payload 2>/dev/null || printf '{}')
+    write_undo_entry "$previous" "$previous_workspaces" \
+      "$confirmed_payload" "$confirmed_workspaces" "$anchor" "$base_active" || true
+  fi
+  event_journal_append preview kept "Confirmed ${variant:-layout} display change"
   cleanup_transaction "$transaction_dir"
 }
 
@@ -862,18 +1197,27 @@ save_workspace_layout() {
   local monitors="$1"
   local workspaces="$2"
   local anchor="${3:-}"
+  local previous_topology previous_workspaces confirmed_workspaces previous_active
   validate_payload "$monitors" && validate_workspace_payload "$workspaces" || {
     echo "Invalid workspace layout" >&2
     return 2
   }
+  previous_topology=$(snapshot_payload "$(monitor_snapshot)") || return 1
+  previous_workspaces=$(capture_workspace_payload 2>/dev/null || printf '{}')
+  previous_active=$(current_active_profile_id 2>/dev/null || true)
   persist_state "$monitors" "$workspaces" auto "" "$anchor"
   hyprctl reload >/dev/null
   apply_payload_settled "$monitors"
   apply_workspace_payload "$workspaces"
+  confirmed_workspaces=$(capture_workspace_payload 2>/dev/null || printf '{}')
+  write_undo_entry "$previous_topology" "$previous_workspaces" \
+    "$monitors" "$confirmed_workspaces" "$anchor" "$previous_active" || true
+  event_journal_append preview kept "Saved workspace assignments"
 }
 
 revert_layout() {
   local transaction_dir="$runtime_root/$1"
+  local reason="${2:-reverted}" scope=""
   [[ -f $transaction_dir/proposed.json && -f $transaction_dir/previous.json ]] || return 0
   claim_transaction "$transaction_dir" || return 0
 
@@ -881,10 +1225,12 @@ revert_layout() {
   # geometry; they simply cannot be kept.
   local previous
   previous=$(<"$transaction_dir/previous.json")
+  scope=$(cat "$transaction_dir/scope" 2>/dev/null || true)
   if ! apply_payload_settled "$previous"; then
     rmdir "$transaction_dir/claim" 2>/dev/null || true
     return 1
   fi
+  event_journal_append preview "$reason" "Preview ${reason} for ${scope:-layout}"
   cleanup_transaction "$transaction_dir"
 }
 
@@ -930,14 +1276,33 @@ cancel_stale_transaction() {
     return 1
   fi
 
+  event_journal_append preview cancelled "Preview cancelled after a display change"
   cleanup_transaction "$transaction_dir"
   echo "Displays changed during confirmation; preview canceled" >&2
+}
+
+map_profile_to_current() {
+  local id="$1" snapshot names store saved_names
+  validate_id "$id" || return 2
+  snapshot=$(monitor_snapshot) || return 2
+  names=$(jq -c '[.topology[].name] | sort' <<<"$snapshot")
+  profile_store_load || return 1
+  store=$(<"$(profile_store_file)")
+  profile_store_has_id "$store" "$id" || return 2
+  saved_names=$(jq -c --arg id "$id" \
+    '.profiles[] | select(.id == $id) | (.connectedSet // []) | sort' <<<"$store")
+  if [[ $saved_names != "$names" ]]; then
+    echo "This profile was saved for a different connector set and cannot be mapped to the current displays." >&2
+    return 7
+  fi
+  profile_store_map_current "$id" "$snapshot" "$names" || return
+  event_journal_append profile mapped "Profile identity mapped to the current displays"
 }
 
 command=${1:-}
 
 case "$command" in
-  preview|keep|revert|revert-pending|cancel-stale|watchdog|restore|auto-restore|restore-undo|pending|profile-preview)
+  preview|keep|revert|revert-pending|cancel-stale|watchdog|restore|auto-restore|restore-undo|pending|profile-preview|undo-last|undo-status|event|events|lid-rules-set|import-profiles|save-workspaces|profile-action)
     prepare_runtime_root
     ;;
 esac
@@ -981,19 +1346,39 @@ case "$command" in
     validate_id "$transaction_id" || exit 2
     [[ $3 =~ ^[0-9]+$ ]] || exit 2
     sleep "$3"
-    revert_layout "$transaction_id"
+    revert_layout "$transaction_id" "timed-out"
     ;;
   restore-undo)
     (( $# == 2 )) && [[ $2 =~ ^auto-[0-9]+$ ]] || exit 2
     # History survives notification expiry. A stale Undo must not touch a
     # later manual transaction or reload after this preview was kept/reverted.
     [[ -f $runtime_root/$2/proposed.json ]] || exit 0
-    revert_layout "$2"
+    revert_layout "$2" "undone"
     ;;
   auto-restore)
-    (( $# == 3 )) || exit 2
+    (( $# == 3 || $# == 4 )) || exit 2
     [[ $2 =~ ^[a-f0-9]{64}$ && $3 =~ ^(allow|block)$ ]] || exit 2
-    ( flock -x 9; auto_restore_layout "$2" "$3" ) 9>"$runtime_root/restore.lock"
+    [[ -z ${4:-} || ${4:-} =~ ^(open|closed|unknown)$ ]] || exit 2
+    ( flock -x 9; auto_restore_layout "$2" "$3" "${4:-}" ) 9>"$runtime_root/restore.lock"
+    ;;
+  undo-last)
+    (( $# >= 1 && $# <= 4 )) || exit 2
+    ( flock -x 9
+      undo_last_layout "${2:-}" "${3:-0}" "${4:-}"
+    ) 9>"$runtime_root/restore.lock"
+    ;;
+  undo-status)
+    (( $# == 1 )) || exit 2
+    undo_status
+    ;;
+  event)
+    (( $# >= 3 && $# <= 4 )) || exit 2
+    [[ $2 =~ ^(displays|profile|preview|restore|lid)$ ]] || exit 0
+    event_journal_append "$2" "$3" "${4:-}"
+    ;;
+  events)
+    (( $# == 1 )) || exit 2
+    event_journal_read
     ;;
   restore)
     (( $# == 1 )) || exit 2
@@ -1043,15 +1428,87 @@ case "$command" in
       duplicate) (( $# == 4 )) || exit 2; profile_store_duplicate "$profile_id" "$4" >/dev/null ;;
       select) (( $# == 3 )) || exit 2; profile_store_select "$profile_id" ;;
       delete) (( $# == 4 )) && [[ ${4:-} == confirmed ]] || exit 2; profile_store_delete "$profile_id" confirmed ;;
+      map-current) (( $# == 3 )) || exit 2; map_profile_to_current "$profile_id" ;;
       *) exit 2 ;;
     esac
+    ;;
+  export-profile)
+    (( $# == 2 || $# == 3 )) || exit 2
+    profile_store_export "$2" "${3:-false}"
+    ;;
+  import-profiles)
+    (( $# == 2 )) || exit 2
+    if [[ $2 == - ]]; then
+      # The panel sends one compact JSON line and closes stdin. Reading one
+      # line avoids waiting for EOF on shells that keep the pipe open.
+      IFS= read -r import_payload || true
+    else
+      import_payload=$2
+    fi
+    [[ -n $import_payload ]] || exit 2
+    previous_count=0
+    if profile_store_load; then
+      previous_count=$(jq -r '.profiles | length' <"$(profile_store_file)")
+    fi
+    imported_store=$(profile_store_import_profiles "$import_payload") || {
+      echo "Import file is invalid; nothing was saved" >&2
+      exit 2
+    }
+    profile_store_save "$imported_store"
+    imported_count=$(( $(jq -r '.profiles | length' <<<"$imported_store") - previous_count ))
+    event_journal_append profile imported "Imported saved display profiles"
+    jq -cn --argjson imported "$imported_count" \
+      '{status: "imported", profileCount: $imported}'
+    ;;
+  lid-rules)
+    (( $# == 1 )) || exit 2
+    if lid_rules_load; then
+      rules=$(<"$(lid_rules_file)")
+    else
+      rules=$(lid_rules_empty)
+    fi
+    jq -cn --argjson rules "$rules" --arg lidState "$(lid_state)" \
+      '{rules: $rules, lidState: $lidState}'
+    ;;
+  lid-rules-set)
+    (( $# == 3 )) || exit 2
+    open_id=${2:-}
+    closed_id=${3:-}
+    validate_id "$open_id" && validate_id "$closed_id" || exit 2
+    profile_store_load || {
+      echo "No saved display profiles are available for lid rules" >&2
+      exit 2
+    }
+    store=$(<"$(profile_store_file)")
+    profile_store_has_id "$store" "$open_id" \
+      && profile_store_has_id "$store" "$closed_id" || {
+      echo "Lid rule references an unknown display profile" >&2
+      exit 2
+    }
+    snapshot=$(monitor_snapshot) || exit 2
+    names=$(jq -c '[.topology[].name] | sort' <<<"$snapshot")
+    lid_rules_save "$(jq -cn --argjson names "$names" \
+      --arg openId "$open_id" --arg closedId "$closed_id" '
+      {schemaVersion: 1, enabled: true, connectedSet: $names,
+       openProfileId: $openId, closedProfileId: $closedId}
+    ')"
+    event_journal_append lid rule-saved "Lid rule enabled for the current display set"
+    ;;
+  lid-rules-disable)
+    (( $# == 1 )) || exit 2
+    lid_rules_save "$(lid_rules_empty)"
+    event_journal_append lid rule-disabled "Lid rule disabled"
+    ;;
+  lid-state)
+    (( $# == 1 )) || exit 2
+    lid_state
     ;;
   save-workspaces)
     (( $# == 3 || $# == 4 )) || exit 2
     save_workspace_layout "$2" "$3" "${4:-}"
     ;;
   *)
-    echo "Usage: apply-layout.sh preview ID PROPOSED_JSON PREVIOUS_JSON WORKSPACES_JSON [SCOPE] [ANCHOR] [PRESET] [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] | keep ID [update-profile|fork-profile PROFILE_ID] | revert ID | revert-pending | cancel-stale ID | auto-restore GENERATION allow|block | restore-undo AUTO_ID | restore | pending | profiles | profile-preview ID [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] [CURRENT_WORKSPACES_JSON] | profile-action ACTION ID [VALUE] | save-workspaces MONITORS_JSON WORKSPACES_JSON [ANCHOR]" >&2
+    echo "Usage: apply-layout.sh preview ID PROPOSED_JSON PREVIOUS_JSON WORKSPACES_JSON [SCOPE] [ANCHOR] [PRESET] [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] | keep ID [update-profile|fork-profile PROFILE_ID] | revert ID | revert-pending | cancel-stale ID | auto-restore GENERATION allow|block [LID_STATE] | restore-undo AUTO_ID | restore | pending | profiles | profile-preview ID [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] [CURRENT_WORKSPACES_JSON] | profile-action ACTION ID [VALUE] | save-workspaces MONITORS_JSON WORKSPACES_JSON [ANCHOR] | undo-last [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] [CURRENT_WORKSPACES_JSON] | undo-status | event TYPE CODE [DETAIL] | events | export-profile ID [true|false] | import-profiles JSON|- | lid-rules | lid-rules-set OPEN_ID CLOSED_ID | lid-rules-disable | lid-state" >&2
     exit 2
     ;;
 esac

@@ -6,6 +6,28 @@ All notable user-visible changes to Monitor Studio will be documented here.
 
 ### Added
 
+- Keyboard **Switch profile** picker with exact-match filtering, active-profile
+  highlight, per-profile change summary, arrow/Enter/Escape navigation, and an
+  `omarchy.monitor profilePicker` IPC command.
+- Edge and center snapping with live alignment guides in the compact
+  and full-screen arrangement editors, a visible Snap toggle, and `S` shortcut.
+  Arrow-key nudging remains precise and unsnapped.
+- Single-entry **Undo last layout** covering manual topology changes, presets,
+  profile switches, automatic preview Keep, and workspace-only saves. Revert and
+  timeout preserve the entry; a successful Undo consumes it; connected-set and
+  topology checks reject stale entries. `undoLast` is also available over IPC.
+- Bounded **Recent events** journal and Display Health view for settled display
+  changes, profile match outcomes, preview keeps/reverts/timeouts/cancellations,
+  and lid decisions. Sanitized reports include event types and codes only.
+- Portable profile **Export/Import** with a versioned envelope, optional display
+  identity evidence, whole-file validation, fresh local IDs, collision-safe
+  names, connector-set mapping, and clipboard transfer.
+- Opt-in **Lid-aware dock profiles** bound to the trusted connected set, with
+  lid/hotplug coalescing, per-lid generation fencing, and a closed-lid
+  external-output requirement.
+- Optional per-display **VRR policy** carried through staging, topology payloads,
+  profile storage, preview rollback and change summaries, exposed only where
+  Hyprland reports VRR state.
 - Saved-profile **Preview layout**: a per-profile change summary and explicit
   preview through the existing Keep/Revert transaction. Keep updates the
   selected profile and reconnect preference; Revert and timeout restore the

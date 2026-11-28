@@ -37,6 +37,9 @@ saved topology. Expired claims do not block restore.
 | `${XDG_RUNTIME_DIR:-/tmp}/omarchy-monitor-studio-edid/` | Mode `0600` EDID hash/native-resolution cache | Runtime cache |
 | `${XDG_STATE_HOME:-~/.local/state}/omarchy/monitor-studio/profiles.json` | Mode `0600` versioned profile store (schema v2): profiles, connected sets, topology, workspace assignments | Persists until the user removes it |
 | `${XDG_STATE_HOME:-~/.local/state}/omarchy/monitor-studio/layout.json` | Legacy schema-v1 layout, retained as a recovery backup after migration | Removed only after the first confirmed v2 Keep; pre-migration files are never deleted without a match |
+| `${XDG_STATE_HOME:-~/.local/state}/omarchy/monitor-studio/undo.json` | Mode `0600` single-entry Undo snapshot: connected set, identities, previous and confirmed topology/workspaces, anchor | Replaced by the next Keep; removed by a successful Undo |
+| `${XDG_STATE_HOME:-~/.local/state}/omarchy/monitor-studio/lid-rules.json` | Mode `0600` opt-in lid rule bound to one connected set and two profile IDs | Persists until changed or disabled |
+| `${XDG_RUNTIME_DIR:-/tmp}/omarchy-monitor-studio/events.json` | Mode `0600` bounded event journal: type, code, timestamp and short sanitized detail | Cleared on logout or when the runtime directory is removed |
 
 Writes use private permissions and same-directory temporary files followed by
 atomic rename. Runtime paths must be user-owned, non-symlink directories;
@@ -62,11 +65,19 @@ confirmed Keep.
 - Refresh rates must be positive and no greater than `1000`.
 - Scale must be within `0.5..4`.
 - Display transforms must be integers within Hyprland's supported `0..7` range.
+- Per-display VRR policy is optional and limited to Hyprland's `-1..3` integer
+  range; missing values preserve the existing policy.
 - Workspace keys are limited to `1..10` and values use the monitor-identifier
   allowlist.
 - Transaction identifiers use the same conservative identifier allowlist.
 - Profile-preview origin screens use the monitor-identifier allowlist; origin
   workspaces must be non-negative integers.
+
+Imported profile files are validated in full before any write. The importer
+ignores foreign IDs, allocates fresh local IDs, de-duplicates names, and accepts
+identity evidence only as data; it never applies a topology, invokes `hyprctl`,
+or changes the active reconnect preference. A profile can be mapped to the
+current displays only when its saved connector set exactly matches the live set.
 
 The script builds Lua only after validation and sends it as one argument to
 `hyprctl eval`; it does not evaluate payloads as shell source.

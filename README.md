@@ -44,6 +44,13 @@ Keep evidence.
 - Identity-aware connected-set profiles with explicit match confidence
 - Saved-profile switching with a change summary and the same 15-second
   Keep/Revert preview
+- Edge and center snapping with live alignment guides in both editors
+- Keyboard profile switcher: arrows choose, Enter previews, Escape closes
+- One-entry Undo for the last confirmed layout or workspace save
+- Portable profile export/import, identity remapping, and clipboard transfer
+- Bounded recent display-event history with sanitized reporting
+- Opt-in lid-aware dock profiles with a closed-lid external-output guard
+- Optional per-display VRR policy where Hyprland reports VRR state
 - Persistent anchor displays and signed coordinates
 - Identify overlays, read-only Refresh, and transitional/disabled status
 - Internal only, External only, Extend, and compatibility-checked Duplicate
@@ -141,6 +148,34 @@ source and bar placement.
 7. Select **Keep** within 15 seconds. Select **Revert** or wait for the timer
    to restore the previous live layout. Closing the compact panel does not
    confirm or cancel the transaction; its overlay and watchdog remain active.
+8. Use **Switch profile…** for a keyboard-only exact-match picker. Up/Down move,
+   Enter previews the highlighted profile, and Escape closes. The same action is
+   available over IPC (see below).
+9. Use **Undo last layout** to preview the topology or workspace assignments
+   from before the last Keep. Revert and timeout keep the entry; keeping the
+   Undo consumes it. A changed connected set or an intervening layout edit makes
+   the entry stale instead of applying unrelated state.
+10. In the arrangement editor, edge and center guides appear while dragging.
+    **S** toggles snapping; arrow keys still nudge precisely. The toggle is on
+    by default in fresh panel instances.
+11. In **Profiles**, copy a profile to the clipboard with **Export**, or use the
+    identity toggle first for same-hardware backups. **Import from clipboard**
+    validates the complete file before saving, assigns fresh local IDs and
+    de-duplicates names. Imported profiles that omit identity evidence show a
+    **Map** action when their connector set matches; mapping never applies a
+    layout or changes the reconnect preference.
+12. **Display Health → Recent events** lists settled connection changes, profile
+    match outcomes, preview keeps/reverts/timeouts, and lid-rule decisions.
+    Routine polling is not recorded. The sanitized report includes only event
+    types and codes, never detail text.
+13. Optional **Lid-aware dock profiles** bind one open and one closed profile to
+    the current connected set. Closed-lid rules require a readable lid switch and
+    at least one enabled external output; otherwise the rule is skipped.
+14. Per-display **Variable refresh rate** appears only when Hyprland reports VRR
+    state for the output. Hyprland does not expose the per-output policy in JSON,
+    so Monitor Studio carries the active profile's saved policy as its best
+    available readback; **Global (follow compositor)** avoids overriding an
+    external policy.
 
 If a preview makes the panel unreachable, invoke the independent shell IPC
 from a terminal or launcher:
@@ -154,6 +189,13 @@ configuration (Monitor Studio does not install or edit key bindings):
 
 ```text
 bindd = SUPER SHIFT, BackSpace, Emergency display revert, exec, omarchy shell omarchy.monitor revert
+```
+
+The panel IPC also exposes:
+
+```bash
+omarchy shell omarchy.monitor profilePicker   # open the exact-match switcher
+omarchy shell omarchy.monitor undoLast        # preview the entry, if available
 ```
 
 Workspace-only changes are saved immediately when their section's Apply action
@@ -190,7 +232,18 @@ Kept monitor and workspace settings are stored as validated JSON at:
 
 The plugin reapplies the active profile when its widget loads only after an
 exact connected-set match. It does not edit `~/.config/hypr/monitors.lua` or
-replace unrelated monitor rules. During Keep, the confirmed state is
+replace unrelated monitor rules. The single-entry Undo, opt-in lid rules and
+bounded event journal live beside the profile store:
+
+```text
+~/.local/state/omarchy/monitor-studio/undo.json
+~/.local/state/omarchy/monitor-studio/lid-rules.json
+$XDG_RUNTIME_DIR/omarchy-monitor-studio/events.json
+```
+
+The event journal is private runtime state and is cleared on logout. Undo and
+lid rules are private user state; removing them only discards recovery history
+or the opt-in lid automation. During Keep, the confirmed state is
 re-enumerated and repaired through the runtime monitor transaction without a
 full Hyprland reload. Workspace-only saves may reload Hyprland to clear
 superseded runtime workspace rules; no permanent loader is added to the

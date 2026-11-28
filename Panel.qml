@@ -130,7 +130,8 @@ Panel {
     root.healthCopyStatus = ""
     healthCopyProc.command = ["wl-copy", "--type", "text/plain", "--",
       Studio.sanitizedReport(root.displays, root.profileMatch,
-        root.workspaceAssignmentsActual, root.displayTransitioning, Topology)]
+        root.workspaceAssignmentsActual, root.displayTransitioning, Topology,
+        root.recentEvents)]
     healthCopyProc.running = true
   }
 
@@ -165,6 +166,66 @@ Panel {
   property bool profileActionBusy: false
   property string pendingProfileDeleteId: ""
   property string profilePreviewId: ""
+  property bool profilePickerOpen: false
+  property int profilePickerIndex: 0
+  property bool snapEnabled: true
+  property var layoutSnapGuides: ({ vertical: [], horizontal: [] })
+  property var recentEvents: []
+  property var undoInfo: ({ available: false, reason: "" })
+  property var lidRuleInfo: ({
+    rules: { schemaVersion: 1, enabled: false, connectedSet: [],
+             openProfileId: "", closedProfileId: "" },
+    lidState: "unknown"
+  })
+  property bool pendingLidRestore: false
+  property bool lidRulesBusy: false
+  property bool lidDraftInitialized: false
+  property string lidOpenSelection: ""
+  property string lidClosedSelection: ""
+  property bool profileTransferBusy: false
+  property string profileTransferStatus: ""
+  property string profileExportId: ""
+  property bool includeIdentityExport: false
+  readonly property var pickerProfiles: Model.profilePickerEntries(
+    root.profiles, root.activeProfileId)
+  readonly property var pickerSelection: {
+    if (!root.profilePickerOpen || root.pickerProfiles.length === 0) return null
+    var index = root.selectedIndex
+    if (index < 0 || index >= root.pickerProfiles.length) index = 0
+    var entry = root.pickerProfiles[index]
+    for (var i = 0; i < root.profiles.length; i++) {
+      if (root.profiles[i] && String(root.profiles[i].id) === String(entry.id))
+        return root.profiles[i]
+    }
+    return null
+  }
+  readonly property var pickerSummary: root.pickerSelection
+    ? Model.profileChangeSummary(root.pickerSelection, root.displays,
+                                 root.workspaceAssignmentsActual)
+    : ({ changes: [], workspaceChanges: [], changed: false })
+  readonly property var lidProfileOptions: {
+    var result = [{ value: "", label: "Not set" }]
+    for (var i = 0; i < root.profiles.length; i++) {
+      var profile = root.profiles[i]
+      if (profile && profile.id)
+        result.push({ value: String(profile.id), label: String(profile.name || profile.id) })
+    }
+    return result
+  }
+  readonly property var vrrOptions: [
+    { value: "-1", label: "Global (follow compositor)" },
+    { value: "0", label: "Off" },
+    { value: "1", label: "On" },
+    { value: "2", label: "Fullscreen only" },
+    { value: "3", label: "Fullscreen game/video" }
+  ]
+  readonly property bool vrrAvailable: !!root.selectedDisplayPreview
+    && root.selectedDisplayPreview.vrrSupported === true
+  readonly property string vrrValue: {
+    var value = root.selectedDisplayPreview
+      ? Model.cleanVrr(root.selectedDisplayPreview.vrr) : null
+    return value !== null ? String(value) : "-1"
+  }
   readonly property var displayConfirmationPolicy:
     Model.displayConfirmationPolicy(profileMatch)
   readonly property real layoutPadding: Style.space(10)
@@ -287,6 +348,7 @@ Panel {
     var list = []
     if (brightnessAvailable) list.push("brightness")
     list.push("textsize")
+    if (root.profilePickerOpen) list.push("profilePicker")
     if (displays.length > 1) list.push("presets")
     if (enabledDisplayCount > 1) list.push("arrangement")
     if (expandedSettingsSection === "workspaces" && selectedDisplay)
@@ -295,6 +357,7 @@ Panel {
       if (selectedDisplay && resolutionOptions.length > 0) list.push("resolution")
       list.push("rotation")
       if (refreshRateOptions.length > 0) list.push("refreshRate")
+      if (root.vrrAvailable) list.push("vrr")
       list.push("scale")
     }
     if (expandedSettingsSection === "monitors" && displays.length > 0) {
@@ -307,11 +370,13 @@ Panel {
   function sectionCount(section) {
     if (section === "brightness") return 0  // only the slider sentinel at -1
     if (section === "textsize") return 0    // slider sentinel at -1, like brightness
+    if (section === "profilePicker") return pickerProfiles.length
     if (section === "arrangement") return layoutPreview.length + 2
     if (section === "workspaces") return workspaceNumbers.length
     if (section === "resolution") return 0
     if (section === "rotation") return 0
     if (section === "refreshRate") return 0
+    if (section === "vrr") return 0
     if (section === "scale") return scaleValues.length
     if (section === "presets") return 4
     if (section === "displayActions") return 2
@@ -323,13 +388,14 @@ Panel {
     // brightness and text size are lone sliders; scale presets sit horizontally.
     return section === "brightness" || section === "textsize"
       || section === "workspaces" || section === "resolution" || section === "scale"
-      || section === "rotation" || section === "refreshRate"
+      || section === "rotation" || section === "refreshRate" || section === "vrr"
       || section === "displayActions" || section === "presets"
   }
 
   function sectionFirstIndex(section) {
     if (section === "brightness" || section === "textsize"
-        || section === "resolution" || section === "rotation" || section === "refreshRate") return -1
+        || section === "resolution" || section === "rotation"
+        || section === "refreshRate" || section === "vrr") return -1
     return 0
   }
 
@@ -409,6 +475,14 @@ Panel {
       refreshRateDropdown.toggle()
       return
     }
+    if (focusSection === "vrr") {
+      vrrDropdown.toggle()
+      return
+    }
+    if (focusSection === "profilePicker") {
+      root.confirmProfilePicker()
+      return
+    }
     if (focusSection === "workspaces" && selectedIndex >= 0
         && selectedIndex < workspaceNumbers.length) {
       toggleWorkspaceForSelected(workspaceNumbers[selectedIndex])
@@ -447,7 +521,7 @@ Panel {
       // brightness/text size use the -1 sentinel; scale clamps into the presets.
       if (focusSection === "brightness" || focusSection === "textsize"
           || focusSection === "resolution" || focusSection === "rotation"
-          || focusSection === "refreshRate") selectedIndex = -1
+          || focusSection === "refreshRate" || focusSection === "vrr") selectedIndex = -1
       else if (selectedIndex < 0 || selectedIndex >= count) selectedIndex = 0
       return
     }
@@ -521,6 +595,17 @@ Panel {
     function fullscreen() {
       root.open()
       Qt.callLater(root.openExpandedLayout)
+    }
+    function profilePicker(): string {
+      root.open()
+      Qt.callLater(root.openProfilePicker)
+      return "opened"
+    }
+    function undoLast(): string {
+      root.open()
+      if (root.undoInfo.available !== true) return "unavailable"
+      Qt.callLater(root.previewUndo)
+      return "previewing"
     }
     function revert(): string {
       if (emergencyRevertProc.running) return "busy"
@@ -600,8 +685,12 @@ Panel {
     root.displayTransitioning = settled.state.transitioning
     if (settled.hardwareChanged && root.layoutConfirmationPending)
       root.cancelStaleDisplayPreview()
+    if (settled.hardwareChanged && root.ownsDisplayIpc
+        && typeof root.logDisplayEvent === "function")
+      root.logDisplayEvent("displays", "changed", "Connected display set changed")
     if (root.ownsDisplayIpc && !restoreLayoutProc.running
-        && root.observedRestoreGeneration !== snapshot.hardwareGeneration) {
+        && (root.observedRestoreGeneration !== snapshot.hardwareGeneration
+            || root.pendingLidRestore)) {
       root.observedRestoreGeneration = snapshot.hardwareGeneration
       var permission = DisplayEvents.autoRestorePermission({
         dirty: root.layoutDirty || SessionGuard.anyBlocked() || root.burstRestoreBlocked || root.scanRestorePermission === "block",
@@ -609,13 +698,26 @@ Panel {
         applying: root.layoutApplying, pending: root.layoutConfirmationPending,
         profileBusy: root.profileActionBusy
       })
-      restoreLayoutProc.command = ["bash", root.pluginScript("apply-layout.sh"),
+      var lidState = root.pendingLidRestore
+        ? String(root.lidRuleInfo.lidState || "") : ""
+      root.pendingLidRestore = false
+      var restoreCommand = ["bash", root.pluginScript("apply-layout.sh"),
         "auto-restore", snapshot.hardwareGeneration, permission]
+      if (lidState !== "")
+        restoreCommand.push(lidState)
+      restoreLayoutProc.command = restoreCommand
       root.autoRestoreOwnsBusy = permission === "allow"
       if (root.autoRestoreOwnsBusy) root.layoutApplying = true
       restoreLayoutProc.running = true
     }
     root.burstRestoreBlocked = false
+  }
+
+  function logDisplayEvent(type, code, detail) {
+    if (eventLogProc.running) return
+    eventLogProc.command = ["bash", root.pluginScript("apply-layout.sh"),
+      "event", String(type), String(code), String(detail || "")]
+    eventLogProc.running = true
   }
 
   function cancelStaleDisplayPreview() {
@@ -645,6 +747,28 @@ Panel {
     if (!root.anchorDirty)
       root.anchorDisplayName = root.storedAnchorDisplayName
     root.profileMatch = state.match || ({ status: "new", profileId: "", matches: [] })
+
+    // Hyprland exposes the current VRR state but not the per-output policy.
+    // Use the active profile's saved policy as the best available readback so
+    // Revert and another profile preview can carry the prior value forward.
+    var active = null
+    for (var p = 0; p < root.profiles.length; p++) {
+      if (String((root.profiles[p] || {}).id || "") === root.activeProfileId) {
+        active = root.profiles[p]
+        break
+      }
+    }
+    var savedVrr = {}
+    var monitors = active && active.topology ? (active.topology.monitors || []) : []
+    for (var m = 0; m < monitors.length; m++) {
+      var policy = Model.cleanVrr(monitors[m] ? monitors[m].vrr : null)
+      if (policy !== null && monitors[m].name)
+        savedVrr[String(monitors[m].name)] = policy
+    }
+    root.displays = root.displays.map(function(display) {
+      if (!display || savedVrr[display.name] === undefined) return display
+      return Object.assign({}, display, { vrr: savedVrr[display.name] })
+    })
   }
 
   function selectAnchorDisplay(name) {
@@ -687,6 +811,194 @@ Panel {
   function requestProfileDelete(profileId) {
     root.pendingProfileDeleteId = profileId
     profileDeleteDialog.opened = true
+  }
+
+  function profileBusyForSwitch() {
+    return root.profileActionBusy || root.layoutApplying
+      || root.layoutConfirmationPending || root.displayTransitioning
+  }
+
+  function openProfilePicker() {
+    if (root.profileBusyForSwitch()) return
+    root.profilePickerOpen = true
+    root.profileSectionOpen = false
+    root.cursorActive = true
+    root.focusSection = "profilePicker"
+    root.selectedIndex = 0
+    root.clampCursor()
+    Qt.callLater(function() {
+      if (scrollArea && scrollArea.contentItem)
+        scrollArea.contentItem.contentY = 0
+    })
+  }
+
+  function closeProfilePicker() {
+    if (!root.profilePickerOpen) return
+    root.profilePickerOpen = false
+    root.layoutSnapGuides = ({ vertical: [], horizontal: [] })
+    root.clampCursor()
+  }
+
+  function moveProfilePicker(delta) {
+    if (!root.profilePickerOpen) return
+    root.cursorActive = true
+    root.selectedIndex = Model.movePickerIndex(
+      root.selectedIndex, root.pickerProfiles.length, delta)
+  }
+
+  function confirmProfilePicker() {
+    if (!root.profilePickerOpen) return
+    var entries = root.pickerProfiles
+    if (entries.length === 0) {
+      root.layoutError = "No saved profile exactly matches these displays."
+      return
+    }
+    var index = root.selectedIndex
+    if (index < 0 || index >= entries.length) index = 0
+    var entry = entries[index]
+    if (!entry || !entry.id) return
+    if (entry.active) {
+      root.profilePickerOpen = false
+      root.layoutError = ""
+      return
+    }
+    root.previewProfile(entry.id)
+  }
+
+  function updateUndo(raw) {
+    var state = null
+    try { state = JSON.parse(String(raw || "{}")) } catch (e) {}
+    root.undoInfo = state || ({ available: false, reason: "Undo history is unavailable." })
+  }
+
+  function updateEvents(raw) {
+    var state = null
+    try { state = JSON.parse(String(raw || "[]")) } catch (e) {}
+    root.recentEvents = Array.isArray(state) ? state.slice(-20).reverse() : []
+  }
+
+  function updateLidRules(raw) {
+    var state = null
+    try { state = JSON.parse(String(raw || "{}")) } catch (e) {}
+    if (!state || !state.rules) return
+    root.lidRuleInfo = state
+    if (!root.lidDraftInitialized) {
+      root.lidOpenSelection = String(state.rules.openProfileId || "")
+      root.lidClosedSelection = String(state.rules.closedProfileId || "")
+      root.lidDraftInitialized = true
+    }
+  }
+
+  function previewUndo() {
+    if (root.undoInfo.available !== true || root.profileBusyForSwitch()) return
+    if (root.layoutDirty) {
+      root.layoutError = "Apply or discard your staged display changes before undoing."
+      return
+    }
+    var screenName = panel.screen
+      ? String(panel.screen.name || "") : String(root.focusedMonitor || "")
+    var workspace = root.activeWorkspaceForScreen(screenName)
+    root.profileActionBusy = true
+    root.layoutError = ""
+    undoPreviewProc.command = ["bash", root.pluginScript("apply-layout.sh"),
+      "undo-last", screenName, String(workspace),
+      JSON.stringify(root.workspaceAssignmentsActual)]
+    undoPreviewProc.running = true
+  }
+
+  function setLidRule(openId, closedId) {
+    if (root.lidRulesBusy || !openId || !closedId) return
+    root.lidRulesBusy = true
+    root.layoutError = ""
+    lidRuleProc.command = ["bash", root.pluginScript("apply-layout.sh"),
+      "lid-rules-set", String(openId), String(closedId)]
+    lidRuleProc.running = true
+  }
+
+  function disableLidRule() {
+    if (root.lidRulesBusy) return
+    root.lidRulesBusy = true
+    lidRuleProc.command = ["bash", root.pluginScript("apply-layout.sh"),
+      "lid-rules-disable"]
+    lidRuleProc.running = true
+  }
+
+  function setVrr(value) {
+    var vrr = Model.cleanVrr(value)
+    if (vrr === null) return
+    root.stageMonitorSetting({ vrr: vrr })
+  }
+
+  function setIncludeIdentityExport(value) {
+    root.includeIdentityExport = value === true
+  }
+
+  function exportProfile(profileId) {
+    if (root.profileTransferBusy || !profileId) return
+    root.profileTransferBusy = true
+    root.profileExportId = String(profileId)
+    root.profileTransferStatus = "Preparing profile export…"
+    profileExportProc.command = ["bash", root.pluginScript("apply-layout.sh"),
+      "export-profile", String(profileId),
+      root.includeIdentityExport ? "true" : "false"]
+    profileExportProc.running = true
+  }
+
+  function importProfilesFromClipboard() {
+    if (root.profileTransferBusy) return
+    root.profileTransferBusy = true
+    root.profileTransferStatus = "Reading the clipboard…"
+    clipboardPasteProc.running = true
+  }
+
+  function importProfilesPayload(payload) {
+    if (!payload) {
+      root.profileTransferBusy = false
+      root.profileTransferStatus = "The clipboard does not contain profile JSON."
+      return
+    }
+    root.profileTransferStatus = "Validating import…"
+    importProfilesProc.pendingPayload = String(payload).replace(/[\r\n]+/g, "")
+    importProfilesProc.command = ["bash", root.pluginScript("apply-layout.sh"),
+      "import-profiles", "-"]
+    importProfilesProc.running = true
+  }
+
+  function mapProfile(profileId) {
+    if (!profileId || root.profileActionBusy) return
+    root.profileTransferStatus = "Mapping this profile to the current displays…"
+    root.profileActionBusy = true
+    profileActionProc.command = ["bash", root.pluginScript("apply-layout.sh"),
+      "profile-action", "map-current", String(profileId)]
+    profileActionProc.running = true
+  }
+
+  function updateSnapGuides(name, canvasX, canvasY) {
+    if (!root.snapEnabled) {
+      root.layoutSnapGuides = ({ vertical: [], horizontal: [] })
+      return
+    }
+    var canvas = root.activeArrangementCanvas
+    if (!canvas) return
+    var factor = Math.max(0.0001, root.layoutScale)
+    var inset = root.activeLayoutPadding
+    var moving = null
+    var others = []
+    for (var i = 0; i < root.layoutPreview.length; i++) {
+      var item = root.layoutPreview[i]
+      if (!item) continue
+      if (item.name === name) {
+        moving = Object.assign({}, item, {
+          logicalX: (canvasX - inset) / factor,
+          logicalY: (canvasY - inset) / factor
+        })
+      } else {
+        others.push(item)
+      }
+    }
+    if (!moving) return
+    var guides = Model.displaySnapGuides(moving, others, Style.space(12) / factor)
+    root.layoutSnapGuides = guides
   }
 
   function setBrightness(value) {
@@ -898,26 +1210,28 @@ Panel {
 
   function finishDisplayDrag(name, canvasX, canvasY) {
     if (!root.layoutDragging) return
-    root.moveDisplay(name, canvasX, canvasY)
+    root.moveDisplay(name, canvasX, canvasY, root.snapEnabled)
     root.layoutDragging = false
+    root.layoutSnapGuides = ({ vertical: [], horizontal: [] })
   }
 
-  function moveDisplay(name, canvasX, canvasY) {
+  function moveDisplay(name, canvasX, canvasY, snap) {
     if (root.layoutConfirmationPending || root.layoutApplying) return
     var canvas = root.activeArrangementCanvas
     if (!canvas) return
     root.arrangementDirty = true
+    var snapPixels = snap === false || !root.snapEnabled ? 0 : Style.space(12)
     root.layoutPreview = Model.moveDisplayInCanvas(
       root.layoutPreview, name, canvasX, canvasY, root.layoutScale,
       root.activeLayoutPadding, canvas.width, canvas.height,
-      Style.space(12))
+      snapPixels)
     root.layoutError = ""
   }
 
   function nudgeSelectedDisplay(dx, dy) {
     if (root.selectedIndex < 0 || root.selectedIndex >= root.layoutPreview.length) return
     var item = root.layoutPreview[root.selectedIndex]
-    root.moveDisplay(item.name, item.x + dx * Style.space(4), item.y + dy * Style.space(4))
+    root.moveDisplay(item.name, item.x + dx * Style.space(4), item.y + dy * Style.space(4), false)
   }
 
   function selectAdjacentDisplay(direction) {
@@ -1235,6 +1549,8 @@ Panel {
       cursorActive = false
     } else {
       root.expandedLayoutOpen = false
+      root.profilePickerOpen = false
+      root.layoutSnapGuides = ({ vertical: [], horizontal: [] })
       // Keep the transaction alive when the panel is recreated by a monitor
       // change. The watchdog timer remains the safety fallback; a recovered
       // panel will reopen and expose Keep/Revert again.
@@ -1243,6 +1559,7 @@ Panel {
 
   onBrightnessAvailableChanged: clampCursor()
   onDisplaysChanged: clampCursor()
+  onProfilesChanged: if (root.profilePickerOpen) root.clampCursor()
   onScaleValuesChanged: clampCursor()
   onVisibleSectionsChanged: clampCursor()
 
@@ -1306,6 +1623,16 @@ Panel {
         root.updateWorkspaceAssignments(String(lines[8] || "[]").trim(),
                                         String(lines[9] || "[]").trim())
         root.recoverDisplayConfirmation(String(lines[10] || "{}").trim())
+        root.updateEvents(String(lines[13] || "[]").trim())
+        root.updateUndo(String(lines[14] || "{}").trim())
+        var previousLidState = String(root.lidRuleInfo.lidState || "unknown")
+        root.updateLidRules(String(lines[15] || "{}").trim())
+        var nextLidState = String(root.lidRuleInfo.lidState || "unknown")
+        if (nextLidState !== "unknown" && nextLidState !== previousLidState) {
+          root.pendingLidRestore = true
+          root.observedRestoreGeneration = ""
+          root.noteDisplayHardwareEvent()
+        }
         root.handleMonitorSnapshot(String(lines[11] || "{}").trim())
         root.updateProfiles(String(lines[12] || "{}").trim())
       }
@@ -1497,6 +1824,10 @@ Panel {
       if (exitCode !== 0) {
         var message = String(profileActionError.text || "").trim()
         root.layoutError = message || "Could not update display profile"
+        if (root.profileTransferStatus.indexOf("Mapping") === 0)
+          root.profileTransferStatus = message || "Could not map this profile."
+      } else if (root.profileTransferStatus.indexOf("Mapping") === 0) {
+        root.profileTransferStatus = "Profile mapped. Preview it to verify the layout."
       }
       root.refresh()
     }
@@ -1513,6 +1844,7 @@ Panel {
         try { result = JSON.parse(String(profilePreviewOutput.text || "{}")) } catch (e) {}
         if (result && result.status === "preview" && result.transactionId) {
           root.profileSectionOpen = false
+          root.profilePickerOpen = false
           if (root.opened) Qt.callLater(root.close)
           root.refresh("manual")
         } else {
@@ -1525,6 +1857,124 @@ Panel {
         var message = String(profilePreviewError.text || "").trim()
         root.layoutError = message || "Could not preview this display profile"
         root.refresh()
+      }
+    }
+  }
+
+  Process {
+    id: undoPreviewProc
+    stdout: StdioCollector { id: undoPreviewOutput; waitForEnd: true }
+    stderr: StdioCollector { id: undoPreviewError; waitForEnd: true }
+    onExited: function(exitCode) {
+      root.profileActionBusy = false
+      if (exitCode === 0) {
+        var result = null
+        try { result = JSON.parse(String(undoPreviewOutput.text || "{}")) } catch (e) {}
+        if (result && result.transactionId) {
+          root.profileSectionOpen = false
+          if (root.opened) Qt.callLater(root.close)
+          root.refresh("manual")
+        }
+      } else {
+        var message = String(undoPreviewError.text || "").trim()
+        root.layoutError = message || "Could not preview the previous layout"
+        root.refresh("manual")
+      }
+    }
+  }
+
+  Process {
+    id: lidRuleProc
+    stderr: StdioCollector { id: lidRuleError; waitForEnd: true }
+    onExited: function(exitCode) {
+      root.lidRulesBusy = false
+      if (exitCode !== 0) {
+        var message = String(lidRuleError.text || "").trim()
+        root.layoutError = message || "Could not update the lid-aware rule"
+      } else {
+        root.lidDraftInitialized = false
+      }
+      root.refresh("manual")
+    }
+  }
+
+  Process {
+    id: eventLogProc
+    stderr: StdioCollector { waitForEnd: true }
+  }
+
+  Process {
+    id: profileExportProc
+    stdout: StdioCollector { id: profileExportOutput; waitForEnd: true }
+    stderr: StdioCollector { id: profileExportError; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        root.profileTransferBusy = false
+        var message = String(profileExportError.text || "").trim()
+        root.profileTransferStatus = message || "Could not export this profile."
+        return
+      }
+      profileCopyProc.command = ["bash", "-c",
+        "printf '%s' \"$1\" | wl-copy --type text/plain --",
+        "monitor-studio-profile", String(profileExportOutput.text || "")]
+      profileCopyProc.running = true
+    }
+  }
+
+  Process {
+    id: profileCopyProc
+    stderr: StdioCollector { id: profileCopyError; waitForEnd: true }
+    onExited: function(exitCode) {
+      root.profileTransferBusy = false
+      if (exitCode === 0) {
+        root.profileTransferStatus = "Profile copied. Paste it into Import on another machine."
+      } else {
+        var message = String(profileCopyError.text || "").trim()
+        root.profileTransferStatus = message || "Copy failed. Check wl-copy."
+      }
+      root.profileExportId = ""
+    }
+  }
+
+  Process {
+    id: clipboardPasteProc
+    command: ["wl-paste", "--no-newline"]
+    stdout: StdioCollector { id: clipboardPasteOutput; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        root.profileTransferBusy = false
+        root.profileTransferStatus = "Clipboard read failed. Check wl-paste."
+        return
+      }
+      root.importProfilesPayload(String(clipboardPasteOutput.text || "").trim())
+    }
+  }
+
+  Process {
+    id: importProfilesProc
+    property string pendingPayload: ""
+    stdinEnabled: true
+    stdout: StdioCollector { id: importProfilesOutput; waitForEnd: true }
+    stderr: StdioCollector { id: importProfilesError; waitForEnd: true }
+    onStarted: {
+      if (importProfilesProc.pendingPayload !== "") {
+        write(importProfilesProc.pendingPayload + "\n")
+        importProfilesProc.pendingPayload = ""
+      }
+    }
+    onExited: function(exitCode) {
+      root.profileTransferBusy = false
+      if (exitCode === 0) {
+        var result = null
+        try { result = JSON.parse(String(importProfilesOutput.text || "{}")) } catch (e) {}
+        root.profileTransferStatus = result && result.profileCount
+          ? "Imported " + result.profileCount + " profile(s). Review and map them below."
+          : "Profiles imported."
+        root.profileSectionOpen = true
+        root.refresh("manual")
+      } else {
+        var message = String(importProfilesError.text || "").trim()
+        root.profileTransferStatus = message || "Import failed. Nothing was saved."
       }
     }
   }
@@ -1603,6 +2053,11 @@ Panel {
       id: keyCatcher
       anchors.fill: parent
       onMoveRequested: function(dx, dy) {
+        if (root.profilePickerOpen) {
+          if (!root.cursorActive) { root.cursorActive = true; return }
+          if (dy !== 0) root.moveProfilePicker(dy)
+          return
+        }
         if (root.arrangementEditing && root.focusSection === "arrangement") {
           root.nudgeSelectedDisplay(dx, dy)
           return
@@ -1620,7 +2075,8 @@ Panel {
       }
       onActivateRequested: if (root.cursorActive) root.activateCursor()
       onCloseRequested: {
-        if (root.arrangementEditing) root.arrangementEditing = false
+        if (root.profilePickerOpen) root.closeProfilePicker()
+        else if (root.arrangementEditing) root.arrangementEditing = false
         else root.close()
       }
       onTabRequested: function(direction) { root.switchPanel(direction) }
@@ -1846,6 +2302,157 @@ Panel {
             }
           }
 
+          // ---------- Keyboard profile switcher ----------
+          PanelSeparator {
+            visible: root.profilePickerOpen
+            foreground: root.bar.foreground
+          }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(6)
+            visible: root.profilePickerOpen
+
+            Item {
+              width: parent.width
+              implicitHeight: Math.max(pickerHeader.implicitHeight,
+                                       pickerHint.implicitHeight)
+
+              PanelSectionHeader {
+                id: pickerHeader
+                text: "SWITCH PROFILE"
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+              }
+
+              Text {
+                id: pickerHint
+                text: "↑↓ CHOOSE · ENTER PREVIEW · ESC CLOSE"
+                color: Qt.darker(root.bar.foreground, 1.4)
+                font.family: root.bar.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+              }
+            }
+
+            Text {
+              width: parent.width
+              visible: root.pickerProfiles.length === 0
+              text: "No saved profile exactly matches these displays. Use Profiles to review moved or ambiguous profiles."
+              textFormat: Text.PlainText
+              color: root.bar.foreground
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+
+            Repeater {
+              model: root.pickerProfiles
+
+              Button {
+                required property var modelData
+                required property int index
+
+                width: parent.width
+                text: (modelData.active ? "✓ " : "") + String(modelData.name || "")
+                selected: index === root.selectedIndex
+                hasCursor: root.cursorActive && root.focusSection === "profilePicker"
+                  && root.selectedIndex === index
+                bordered: true
+                enabled: !root.profileBusyForSwitch()
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                onClicked: root.selectedIndex = index
+                onHovered: function(isHovered) {
+                  if (!isHovered || root.reflowingText) return
+                  root.cursorActive = true
+                  root.focusSection = "profilePicker"
+                  root.selectedIndex = index
+                }
+              }
+            }
+
+            Column {
+              width: parent.width
+              visible: root.pickerSelection !== null
+              spacing: Style.space(2)
+
+              Text {
+                width: parent.width
+                text: root.pickerSummary.changed
+                  ? "WILL CHANGE" : "NO DISPLAY CHANGES"
+                color: Qt.darker(root.bar.foreground, 1.2)
+                font.family: root.bar.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+
+              Repeater {
+                model: root.pickerSummary.changes
+
+                Text {
+                  required property var modelData
+                  width: parent.width
+                  text: String(modelData.label || modelData.name || "")
+                    + ": " + (modelData.changes || []).join(" · ")
+                  textFormat: Text.PlainText
+                  color: Qt.darker(root.bar.foreground, 1.35)
+                  font.family: root.bar.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+
+              Repeater {
+                model: root.pickerSummary.workspaceChanges
+
+                Text {
+                  required property var modelData
+                  width: parent.width
+                  text: "Workspace " + (Number(modelData.workspace) === 10
+                    ? "0" : String(modelData.workspace))
+                    + ": " + (String(modelData.from || "") || "unassigned")
+                    + " → " + (String(modelData.to || "") || "unassigned")
+                  textFormat: Text.PlainText
+                  color: Qt.darker(root.bar.foreground, 1.35)
+                  font.family: root.bar.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+            }
+
+            Row {
+              width: parent.width
+              spacing: Style.spacing.xs
+              readonly property real cellWidth: (width - spacing) / 2
+
+              Button {
+                width: parent.cellWidth
+                text: "Preview on screen"
+                bordered: true
+                enabled: root.pickerProfiles.length > 0
+                  && !root.profileBusyForSwitch()
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                onClicked: root.confirmProfilePicker()
+              }
+
+              Button {
+                width: parent.cellWidth
+                text: "Close"
+                bordered: true
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                onClicked: root.closeProfilePicker()
+              }
+            }
+          }
+
           // ---------- New connected-set setup ----------
           Column {
             visible: root.setupSuggested
@@ -1999,6 +2606,9 @@ Panel {
                     && root.selectedIndex === index
                   interactionEnabled: !root.layoutConfirmationPending && !root.layoutApplying
                   onDragBegan: root.beginDisplayDrag()
+                  onDragMoved: function(name, canvasX, canvasY) {
+                    root.updateSnapGuides(name, canvasX, canvasY)
+                  }
                   onDragFinished: function(name, canvasX, canvasY) {
                     root.finishDisplayDrag(name, canvasX, canvasY)
                   }
@@ -2009,6 +2619,36 @@ Panel {
                     if (dragStarted) root.arrangementEditing = false
                   }
                   onMonitorSelected: root.selectedMonitorName = modelData.name
+                }
+              }
+
+              Repeater {
+                model: root.layoutSnapGuides.vertical || []
+                Rectangle {
+                  required property real modelData
+                  x: root.activeLayoutPadding + modelData * root.layoutScale
+                  y: 0
+                  width: 1
+                  height: arrangementCanvas.height
+                  color: Color.accent
+                  opacity: 0.8
+                  z: 6
+                  visible: root.layoutDragging && root.snapEnabled
+                }
+              }
+
+              Repeater {
+                model: root.layoutSnapGuides.horizontal || []
+                Rectangle {
+                  required property real modelData
+                  x: 0
+                  y: root.activeLayoutPadding + modelData * root.layoutScale
+                  width: arrangementCanvas.width
+                  height: 1
+                  color: Color.accent
+                  opacity: 0.8
+                  z: 6
+                  visible: root.layoutDragging && root.snapEnabled
                 }
               }
 
@@ -2173,6 +2813,135 @@ Panel {
               font.pixelSize: Style.font.caption
               wrapMode: Text.Wrap
             }
+
+            PanelSectionHeader {
+              width: parent.width
+              text: "RECENT EVENTS"
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+            }
+
+            Text {
+              width: parent.width
+              visible: root.recentEvents.length === 0
+              text: "No settled display events yet. Routine polling is not recorded."
+              textFormat: Text.PlainText
+              color: Qt.darker(root.bar.foreground, 1.35)
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+
+            Repeater {
+              model: root.recentEvents
+
+              Text {
+                required property var modelData
+                width: parent.width
+                text: Model.displayEventLabel(modelData)
+                textFormat: Text.PlainText
+                color: Qt.darker(root.bar.foreground, 1.25)
+                font.family: root.bar.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+            }
+
+            PanelSeparator {
+              width: parent.width
+              foreground: root.bar.foreground
+            }
+
+            PanelSectionHeader {
+              width: parent.width
+              text: "LID-AWARE DOCK PROFILES"
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+            }
+
+            Text {
+              width: parent.width
+              text: "Optional: choose one saved profile for lid open and another for lid closed on this connected set. Lid state: "
+                + String(root.lidRuleInfo.lidState || "unknown")
+                + (root.lidRuleInfo.rules && root.lidRuleInfo.rules.enabled
+                   ? " · rule enabled" : " · rule off")
+              textFormat: Text.PlainText
+              color: root.bar.foreground
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+
+            PanelSectionHeader {
+              width: parent.width
+              text: "LID OPEN"
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+            }
+
+            Dropdown {
+              id: lidOpenDropdown
+              width: parent.width
+              showLabel: false
+              options: root.lidProfileOptions
+              value: root.lidOpenSelection
+              enabled: !root.lidRulesBusy && root.profiles.length > 0
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              onChanged: function(value) { root.lidOpenSelection = String(value) }
+            }
+
+            PanelSectionHeader {
+              width: parent.width
+              text: "LID CLOSED (EXTERNAL OUTPUT REQUIRED)"
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+            }
+
+            Dropdown {
+              id: lidClosedDropdown
+              width: parent.width
+              showLabel: false
+              options: root.lidProfileOptions
+              value: root.lidClosedSelection
+              enabled: !root.lidRulesBusy && root.profiles.length > 0
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              onChanged: function(value) { root.lidClosedSelection = String(value) }
+            }
+
+            Row {
+              width: parent.width
+              spacing: Style.spacing.xs
+              readonly property real cellWidth: (width - spacing) / 2
+
+              Button {
+                width: parent.cellWidth
+                text: root.lidRulesBusy ? "Saving…" : "Enable lid rule"
+                bordered: true
+                enabled: !root.lidRulesBusy
+                  && root.lidOpenSelection !== ""
+                  && root.lidClosedSelection !== ""
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                fontSize: Style.font.caption
+                onClicked: root.setLidRule(root.lidOpenSelection,
+                                           root.lidClosedSelection)
+              }
+
+              Button {
+                width: parent.cellWidth
+                text: "Disable"
+                bordered: true
+                enabled: !root.lidRulesBusy && root.lidRuleInfo.rules
+                  && root.lidRuleInfo.rules.enabled === true
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                fontSize: Style.font.caption
+                onClicked: root.disableLidRule()
+              }
+            }
+
             Text {
               width: parent.width
               text: "Repair enables every display side by side at advertised modes, clears mirroring and remaps unavailable workspace targets. Keep within 15 seconds or it rolls back. Identity and cable problems need manual review."
@@ -2205,8 +2974,12 @@ Panel {
             match: root.profileMatch
             displays: root.displays
             workspaceAssignments: root.workspaceAssignmentsActual
-            busy: root.profileActionBusy
+            busy: root.profileActionBusy || root.profileTransferBusy
             confirmationPending: root.layoutConfirmationPending
+            includeIdentity: root.includeIdentityExport
+            transferStatus: root.profileTransferStatus
+            undoAvailable: root.undoInfo.available === true
+            undoLabel: String(root.undoInfo.label || root.undoInfo.reason || "")
             foreground: root.bar.foreground
             fontFamily: root.bar.fontFamily
             expanded: root.profileSectionOpen
@@ -2218,6 +2991,12 @@ Panel {
             onDeleteRequested: function(id) { root.requestProfileDelete(id) }
             onMovedKeepRequested: function(choice, id) { root.keepDisplayLayout(choice, id) }
             onAnchorRequested: function(name) { root.selectAnchorDisplay(name) }
+            onPickerRequested: root.openProfilePicker()
+            onUndoRequested: root.previewUndo()
+            onExportRequested: function(id) { root.exportProfile(id) }
+            onImportRequested: root.importProfilesFromClipboard()
+            onMapRequested: function(id) { root.mapProfile(id) }
+            onIncludeIdentityChanged: root.setIncludeIdentityExport(includeIdentity)
           }
 
           // ---------- Workspaces ----------
@@ -2436,6 +3215,52 @@ Panel {
               width: parent.width
               visible: root.refreshRateOptions.length > 0
               foreground: root.bar.foreground
+            }
+
+            PanelSeparator {
+              width: parent.width
+              visible: root.vrrAvailable
+              foreground: root.bar.foreground
+            }
+
+            PanelSectionHeader {
+              width: parent.width
+              text: "VARIABLE REFRESH RATE"
+              visible: root.vrrAvailable
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+            }
+
+            Dropdown {
+              id: vrrDropdown
+              width: parent.width
+              visible: root.vrrAvailable
+              showLabel: false
+              options: root.vrrOptions
+              value: root.vrrValue
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              hasCursor: root.cursorActive && root.focusSection === "vrr"
+              enabled: !root.layoutApplying && !root.layoutConfirmationPending
+              onChanged: function(value) { root.setVrr(value) }
+              onHovered: function(isHovered) {
+                if (!isHovered || root.reflowingText) return
+                root.cursorActive = true
+                root.focusSection = "vrr"
+                root.selectedIndex = -1
+              }
+              onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(this)
+            }
+
+            Text {
+              width: parent.width
+              visible: root.vrrAvailable
+              text: "Hyprland reports current VRR state, not controller capability. Global follows the compositor policy; preview before keeping."
+              textFormat: Text.PlainText
+              color: Qt.darker(root.bar.foreground, 1.35)
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
             }
 
             PanelSectionHeader {

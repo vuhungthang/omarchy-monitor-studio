@@ -6,8 +6,11 @@ source "$script_dir/monitor-snapshot-lib.sh"
 source "$script_dir/profile-store-lib.sh"
 state_root="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/monitor-studio"
 
-monitors_json=$(hyprctl monitors all -j)
-monitors_json=$(normalize_monitor_mirror_sources "$monitors_json")
+monitors_json=$(hyprctl monitors all -j 2>/dev/null) || monitors_json='[]'
+if ! jq -e 'type == "array"' <<<"$monitors_json" >/dev/null 2>&1; then
+  monitors_json='[]'
+fi
+monitors_json=$(normalize_monitor_mirror_sources "$monitors_json") || monitors_json='[]'
 focused_monitor=$(printf '%s\n' "$monitors_json" | jq -r '[.[] | select(.focused == true)][0].name // ""')
 preferred_resolutions='{}'
 
@@ -29,7 +32,8 @@ printf '%s\n' "$monitors_json" | jq -r '
 '
 
 printf '%s\n' "$focused_monitor"
-omarchy-hyprland-monitor-scaling 2>/dev/null || echo
+monitor_scaling=$(omarchy-hyprland-monitor-scaling 2>/dev/null || true)
+printf '%s\n' "$monitor_scaling"
 
 printf '%s\n' "$monitors_json" | jq -c --argjson preferred "$preferred_resolutions" '
   def transport:
@@ -49,6 +53,9 @@ printf '%s\n' "$monitors_json" | jq -c --argjson preferred "$preferred_resolutio
     scale,
     transform:(.transform // 0),
     mirrorOf:(if (.mirrorOf // "none") == "none" then null else .mirrorOf end),
+    vrr:(if (.vrr | type) == "number" then .vrr else null end),
+    vrrState:(if (.vrr | type) == "boolean" then .vrr else null end),
+    vrrSupported:((.vrr | type) == "number" or (.vrr | type) == "boolean"),
     x,
     y,
     description,
@@ -73,3 +80,8 @@ if profile_store_load && status=$(profile_store_status "$(<"$(profile_store_file
 else
   printf '%s\n' '{"activeProfileId":"","activeAnchor":"","activeVariants":{},"profiles":[],"match":{"status":"new","profileId":"","matches":[]}}'
 fi
+bash "$script_dir/apply-layout.sh" events 2>/dev/null || printf '[]\n'
+bash "$script_dir/apply-layout.sh" undo-status 2>/dev/null \
+  || printf '%s\n' '{"available":false,"reason":"Could not inspect Undo history."}'
+bash "$script_dir/apply-layout.sh" lid-rules 2>/dev/null \
+  || printf '%s\n' '{"rules":{"schemaVersion":1,"enabled":false,"connectedSet":[],"openProfileId":"","closedProfileId":""},"lidState":"unknown"}'

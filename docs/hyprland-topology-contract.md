@@ -14,6 +14,7 @@ probe fails at runtime, the degraded behavior in the last column applies.
 | Workspace placement | `hyprctl workspaces -j`, `hyprctl workspacerules -j` | Used for workspace assignment persistence |
 | Runtime configuration | `hyprctl eval "hl.monitor({...})"` | Single-argument Lua; no `hyprctl keyword monitor` (hyprlang is deprecated since 0.55). Application is scheduled, so success is verified against fresh snapshots. |
 | Workspace rules | `hyprctl eval "hl.workspace_rule({...})"` | Runtime rules; cleared by `hyprctl reload` |
+| Per-display VRR | `hl.monitor({ output=..., vrr=N })`, N in `-1..3` | Optional. Hyprland 0.56 reports current `vrr` state as a boolean in monitor JSON, not the per-output policy. Monitor Studio preserves a saved policy in profiles and falls back to the active profile value for rollback display. |
 
 Post-apply reporting always re-enumerates `hyprctl monitors all -j` and
 compares the actual result with the proposal (adjusted positions, compositor
@@ -58,6 +59,15 @@ screen is constructable with trusted static text (`Text.PlainText` only; the
 connector label is the only monitor-derived string and it is allowlist
 validated). Degraded behavior: if a screen cannot host an overlay, Identify
 falls back to highlighting the connected-displays rows in the panel.
+
+## Lid state
+
+Lid-aware rules are opt-in and treated as unknown unless a readable source
+reports `open` or `closed`. Monitor Studio checks `$LID_STATE_FILE`, then
+`/proc/acpi/button/lid/*/state`, then `/sys/class/power_supply/*/lid`. An unknown
+state skips the rule; a missing external output skips a closed-lid rule. The
+lid event is coalesced with hotplug events and fenced per
+`(hardwareGeneration, lidState)` so one restore decision runs per state.
 
 ## Emergency revert IPC
 

@@ -87,6 +87,9 @@ PanelWindow {
         } else if (event.key === Qt.Key_Down) {
           controller.nudgeSelectedDisplay(0, 1)
           event.accepted = true
+        } else if (event.key === Qt.Key_S) {
+          controller.snapEnabled = !controller.snapEnabled
+          event.accepted = true
         }
       }
 
@@ -231,6 +234,9 @@ PanelWindow {
             interactionEnabled: !controller.layoutConfirmationPending
               && !controller.layoutApplying
             onDragBegan: controller.beginDisplayDrag()
+            onDragMoved: function(name, canvasX, canvasY) {
+              controller.updateSnapGuides(name, canvasX, canvasY)
+            }
             onDragFinished: function(name, canvasX, canvasY) {
               controller.finishDisplayDrag(name, canvasX, canvasY)
             }
@@ -241,6 +247,36 @@ PanelWindow {
               if (dragStarted) controller.arrangementEditing = false
             }
             onMonitorSelected: controller.selectedMonitorName = modelData.name
+          }
+        }
+
+        Repeater {
+          model: controller.layoutSnapGuides.vertical || []
+          Rectangle {
+            required property real modelData
+            x: controller.activeLayoutPadding + modelData * controller.layoutScale
+            y: 0
+            width: 1
+            height: arrangementCanvas.height
+            color: Color.accent
+            opacity: 0.8
+            z: 6
+            visible: controller.layoutDragging && controller.snapEnabled
+          }
+        }
+
+        Repeater {
+          model: controller.layoutSnapGuides.horizontal || []
+          Rectangle {
+            required property real modelData
+            x: 0
+            y: controller.activeLayoutPadding + modelData * controller.layoutScale
+            width: arrangementCanvas.width
+            height: 1
+            color: Color.accent
+            opacity: 0.8
+            z: 6
+            visible: controller.layoutDragging && controller.snapEnabled
           }
         }
       }
@@ -264,7 +300,7 @@ PanelWindow {
             if (controller.layoutError !== "") return controller.layoutError
             return controller.layoutDirty
               ? "Display or workspace changes are ready — click Apply."
-              : "Tab selects · 0–9 assigns workspaces · Arrow keys nudge · Drag to adjust"
+              : "Tab selects · 0–9 assigns workspaces · Arrow keys nudge · S toggles snap · Drag to adjust"
           }
           color: controller.layoutError !== "" ? overlay.urgent : overlay.foreground
           font.family: overlay.fontFamily
@@ -277,6 +313,18 @@ PanelWindow {
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
           spacing: Style.spacing.xs
+
+          Button {
+            width: Style.space(92)
+            text: controller.snapEnabled ? "Snap on" : "Snap off"
+            tooltipText: "Toggle edge and center alignment (S)"
+            foreground: overlay.foreground
+            fontFamily: overlay.fontFamily
+            fontSize: Style.font.caption
+            bordered: true
+            selected: controller.snapEnabled
+            onClicked: controller.snapEnabled = !controller.snapEnabled
+          }
 
           Button {
             width: Style.space(110)

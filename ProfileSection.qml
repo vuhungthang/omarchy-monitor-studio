@@ -16,6 +16,10 @@ ExpandableSection {
   property bool busy: false
   property bool confirmationPending: false
   property string expandedPreviewId: ""
+  property bool includeIdentity: false
+  property string transferStatus: ""
+  property bool undoAvailable: false
+  property string undoLabel: ""
 
   signal selectRequested(string profileId)
   signal previewRequested(string profileId)
@@ -24,21 +28,58 @@ ExpandableSection {
   signal deleteRequested(string profileId)
   signal movedKeepRequested(string choice, string profileId)
   signal anchorRequested(string name)
+  signal pickerRequested()
+  signal undoRequested()
+  signal exportRequested(string profileId)
+  signal importRequested()
+  signal mapRequested(string profileId)
 
   function previewStatus(profile) {
     return (profile && profile.previewStatus) || ({})
+  }
+
+  function modesAvailable(profile) {
+    var monitors = (profile && profile.topology && profile.topology.monitors) || []
+    for (var i = 0; i < monitors.length; i++) {
+      var saved = monitors[i] || {}
+      if (saved.enabled === false) continue
+      var live = null
+      for (var j = 0; j < root.displays.length; j++) {
+        if (root.displays[j] && root.displays[j].name === saved.name) {
+          live = root.displays[j]
+          break
+        }
+      }
+      if (!live || !Array.isArray(live.availableModes)
+          || live.availableModes.length === 0) continue
+      var found = false
+      for (var k = 0; k < live.availableModes.length; k++) {
+        var match = String(live.availableModes[k]).match(/^(\d+)x(\d+)@(\d+(?:\.\d+)?)Hz?$/)
+        if (match && Number(match[1]) === Number(saved.width)
+            && Number(match[2]) === Number(saved.height)
+            && Math.abs(Number(match[3]) - Number(saved.refreshRate)) <= 0.05) {
+          found = true
+          break
+        }
+      }
+      if (!found) return false
+    }
+    return true
   }
 
   function previewCompatible(profile) {
     var status = previewStatus(profile)
     return String(status.status || "") === "exact"
       && status.legacyConnectorOnly !== true
+      && modesAvailable(profile)
   }
 
   function previewDisabledReason(profile) {
     var status = previewStatus(profile)
     if (status.legacyConnectorOnly === true)
       return "Re-save this profile from the current displays to add identity evidence"
+    if (String(status.status || "") === "exact" && !modesAvailable(profile))
+      return "A saved mode is not advertised right now; preview would be refused"
     var value = String(status.status || "new")
     if (value === "moved")
       return "This profile's displays moved connectors; preview needs an exact match"
@@ -53,6 +94,25 @@ ExpandableSection {
 
   function summaryFor(profile) {
     return Model.profileChangeSummary(profile, root.displays, root.workspaceAssignments)
+  }
+
+  function connectedSetMatches(profile) {
+    var saved = (profile && profile.connectedSet) || []
+    var live = []
+    for (var i = 0; i < root.displays.length; i++) {
+      if (root.displays[i] && root.displays[i].name)
+        live.push(String(root.displays[i].name))
+    }
+    var left = saved.slice().map(String).sort()
+    var right = live.sort()
+    return left.length > 0 && left.join("\n") === right.join("\n")
+  }
+
+  function mapEligible(profile) {
+    var status = previewStatus(profile)
+    return (String(status.status || "") !== "exact"
+            || status.legacyConnectorOnly === true)
+      && connectedSetMatches(profile)
   }
 
   title: "PROFILES"
@@ -90,6 +150,70 @@ ExpandableSection {
     width: parent.width
     visible: root.profiles.length === 0
     text: "Keep a display layout to create your first profile."
+    textFormat: Text.PlainText
+    color: Qt.darker(root.foreground, 1.35)
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.caption
+    wrapMode: Text.Wrap
+  }
+
+  Button {
+    width: parent.width
+    text: "Switch profile…"
+    tooltipText: "Keyboard: arrows choose, Enter previews, Escape closes"
+    bordered: true
+    enabled: !root.busy && !root.confirmationPending
+    foreground: root.foreground
+    fontFamily: root.fontFamily
+    onClicked: root.pickerRequested()
+  }
+
+  Button {
+    width: parent.width
+    visible: root.undoAvailable
+    text: "Undo last layout"
+    tooltipText: root.undoLabel
+    bordered: true
+    enabled: !root.busy && !root.confirmationPending
+    foreground: root.foreground
+    fontFamily: root.fontFamily
+    onClicked: root.undoRequested()
+  }
+
+  Row {
+    width: parent.width
+    spacing: Style.spacing.xs
+    readonly property real cellWidth: (width - spacing) / 2
+
+    Button {
+      width: parent.cellWidth
+      text: "Import from clipboard"
+      bordered: true
+      enabled: !root.busy
+      foreground: root.foreground
+      fontFamily: root.fontFamily
+      fontSize: Style.font.caption
+      onClicked: root.importRequested()
+    }
+
+    Button {
+      width: parent.cellWidth
+      text: root.includeIdentity ? "Export: identity included" : "Export: layout only"
+      tooltipText: "Include display identity only for backups restored on the same hardware"
+      selected: root.includeIdentity
+      bordered: true
+      enabled: !root.busy
+      foreground: root.foreground
+      fontFamily: root.fontFamily
+      fontSize: Style.font.caption
+      onClicked: root.includeIdentity = !root.includeIdentity
+    }
+  }
+
+  Text {
+    width: parent.width
+    visible: root.transferStatus !== ""
+    text: root.transferStatus
     textFormat: Text.PlainText
     color: Qt.darker(root.foreground, 1.35)
     font.family: root.fontFamily
@@ -181,6 +305,24 @@ ExpandableSection {
               }
             }
             PanelActionButton {
+              iconText: "󰅍"
+              tooltipText: root.includeIdentity
+                ? "Copy profile with display identity" : "Copy profile layout only"
+              focusable: true
+              enabled: !root.busy
+              foreground: root.foreground
+              onClicked: root.exportRequested(modelData.id)
+            }
+            PanelActionButton {
+              iconText: "󰈈"
+              visible: root.mapEligible(modelData)
+              tooltipText: "Map this imported profile to the current displays"
+              focusable: true
+              enabled: !root.busy && !root.confirmationPending
+              foreground: root.foreground
+              onClicked: root.mapRequested(modelData.id)
+            }
+            PanelActionButton {
               iconText: "󰄬"
               tooltipText: "Select profile"
               focusable: true
@@ -206,6 +348,17 @@ ExpandableSection {
               onClicked: root.deleteRequested(modelData.id)
             }
           }
+        }
+
+        Text {
+          width: parent.width
+          visible: root.mapEligible(modelData) && !profileCard.compatible
+          text: "Imported without identity evidence for this connector set. Use the map button to attach the current display identity, then preview it."
+          textFormat: Text.PlainText
+          color: Qt.darker(root.foreground, 1.35)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          wrapMode: Text.Wrap
         }
 
         Column {

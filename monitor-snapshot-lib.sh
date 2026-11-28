@@ -109,6 +109,8 @@ snapshot_body_json() {
             scale: (.scale // null),
             transform: (.transform // 0),
             mirrorOf: (if (.mirrorOf // "none") == "none" then null else .mirrorOf end),
+            vrr: (if (.vrr | type) == "number" then .vrr else null end),
+            vrrState: (if (.vrr | type) == "boolean" then .vrr else null end),
             focused: (.focused == true)
           }))
       }

@@ -12,6 +12,14 @@ function finiteNumber(value, fallback) {
   return isFinite(number) ? number : fallback
 }
 
+function cleanVrr(vrr) {
+  if (vrr === undefined || vrr === null || vrr === "") return null
+  var value = Number(vrr)
+  if (!isFinite(value) || Math.floor(value) !== value || value < -1 || value > 3)
+    return null
+  return value
+}
+
 function displayByName(displays, name) {
   for (var i = 0; Array.isArray(displays) && i < displays.length; i++) {
     if (displays[i] && displays[i].name === name) return displays[i]
@@ -75,6 +83,8 @@ function buildTopologyPayload(displays, stagedSettings) {
       }
       if (entry.transform !== undefined)
         disabled.transform = cleanTransform(entry.transform)
+      var disabledVrr = cleanVrr(entry.vrr)
+      if (disabledVrr !== null) disabled.vrr = disabledVrr
       return disabled
     }
     var record = {
@@ -89,6 +99,8 @@ function buildTopologyPayload(displays, stagedSettings) {
     }
     var mirror = String(entry.mirrorOf || "")
     if (mirror && mirror !== "none") record.mirrorOf = mirror
+    var vrr = cleanVrr(entry.vrr)
+    if (vrr !== null) record.vrr = vrr
     return record
   }).filter(function(record) {
     return record.enabled === false
@@ -519,6 +531,8 @@ function prepareDuplicatePreview(displays, stagedSettings, requestedSource) {
         transform: cleanTransform(current.transform)
       }
       if (display.name !== source.name) record.mirrorOf = String(source.name)
+      var nativeVrr = cleanVrr(current.vrr)
+      if (nativeVrr !== null) record.vrr = nativeVrr
       return record
     })
     var nativeValidation = validateTopologyPayload(nativeProposed)
@@ -544,6 +558,8 @@ function prepareDuplicatePreview(displays, stagedSettings, requestedSource) {
       || Math.abs(Number(display.refreshRate) - mode.refreshRate) > 0.05
   }).length
 
+  var previousByNameForMode = {}
+  previous.forEach(function(record) { previousByNameForMode[record.name] = record })
   var proposed = orderedGroup.map(function(display) {
     var record = {
       name: String(display.name), x: 0, y: 0,
@@ -551,6 +567,8 @@ function prepareDuplicatePreview(displays, stagedSettings, requestedSource) {
       scale: 1, transform: 0
     }
     if (display.name !== source.name) record.mirrorOf = String(source.name)
+    var duplicateVrr = cleanVrr((previousByNameForMode[display.name] || {}).vrr)
+    if (duplicateVrr !== null) record.vrr = duplicateVrr
     return record
   })
 
@@ -644,6 +662,7 @@ function explainBackendReport(raw) {
 if (typeof module !== "undefined") {
   module.exports = {
     cleanTransform: cleanTransform,
+    cleanVrr: cleanVrr,
     logicalSize: logicalSize,
     buildTopologyPayload: buildTopologyPayload,
     validateTopologyPayload: validateTopologyPayload,

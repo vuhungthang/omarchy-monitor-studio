@@ -58,9 +58,24 @@ function displayHealth(displays, match, workspaces, transitioning, topology) {
       : "No issues detected in the current snapshot. This is not a cable, bandwidth or GPU stress test."}
 }
 
+// Event history can contain harmless timestamps but never identity text. Keep
+// only the closed type/code vocabulary in reports and copied diagnostics.
+function sanitizedEvents(events) {
+  var allowedTypes = ["displays", "profile", "preview", "restore", "lid"]
+  return (Array.isArray(events) ? events : []).slice(-20).map(function(event) {
+    var item = event || {}
+    var type = String(item.type || "")
+    var code = String(item.code || "")
+    return {
+      type: allowedTypes.indexOf(type) >= 0 ? type : "event",
+      code: /^[A-Za-z0-9._-]{0,48}$/.test(code) ? code : "event"
+    }
+  })
+}
+
 // Strict allowlist, not redaction of a raw dump. Never include names, EDID,
 // serials, paths, profile IDs/names, workspace IDs, or compositor error text.
-function sanitizedReport(displays, match, workspaces, transitioning, topology) {
+function sanitizedReport(displays, match, workspaces, transitioning, topology, events) {
   var group = Array.isArray(displays) ? displays : []
   function number(value) { var n=Number(value); return isFinite(n) ? n : null }
   var status = String((match || {}).status || "new")
@@ -69,6 +84,7 @@ function sanitizedReport(displays, match, workspaces, transitioning, topology) {
   return JSON.stringify({report:"Monitor Studio Display Health", version:1,
     state:transitioning ? "transitioning" : "snapshot", profileMatch:status,
     issues:health.issues.map(function(i) { return i.code }),
+    recentEvents:sanitizedEvents(events),
     displays:group.map(function(d,index) {
       var mirrorIndex = group.map(function(other) { return other.name }).indexOf(d.mirrorOf)
       return {display:index+1,enabled:d.enabled !== false,width:number(d.width),height:number(d.height),
