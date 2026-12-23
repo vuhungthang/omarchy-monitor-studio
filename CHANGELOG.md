@@ -4,6 +4,8 @@ All notable user-visible changes to Monitor Studio will be documented here.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-23
+
 ### Changed
 
 - Simpler panel: presets and arrangement first, with **Swap sides** and
@@ -25,6 +27,8 @@ All notable user-visible changes to Monitor Studio will be documented here.
 - Keep errors are shown in the countdown window.
 - The saved profile is restored again after a Hyprland config reload.
 - A restore that arrives while the panel is briefly busy is retried.
+- The full-screen editor names the selected display instead of showing
+  "undefined", and its button reads **Preview layout** like the panel's.
 
 ## [1.1.0] - 2026-11-28
 

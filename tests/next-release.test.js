@@ -68,3 +68,8 @@ console.log('QML snapshot control-flow tests passed');
 const guardRule = qml.match(/readonly property bool blocksAutoRestore:[\s\S]*?(?=\n\s*on)/)[0];
 assert.doesNotMatch(guardRule, /layoutApplying|profileActionBusy/);
 assert.match(guardRule, /layoutDirty/);
+
+// Raw displays have no label field; the full-screen editor must derive the name.
+const fullScreen = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'FullScreenArrangement.qml'), 'utf8');
+assert.doesNotMatch(fullScreen, /selectedDisplay\.label/);
+assert.match(fullScreen, /Model\.displayLabel\(controller\.selectedDisplay\)/);

@@ -22,6 +22,9 @@ transaction.
 
 ## Evidence
 
+These screenshots were taken with version 1.1.0, so the panel around the
+profile list looks different now.
+
 The screenshots come from a live Hyprland session with two profiles for the
 same panel: **Work** (1920×1200) and **Focus** (1920×1080).
 

@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Wayland
 import qs.Ui
+import "Model.js" as Model
 import qs.Commons
 import qs.Commons as Commons
 
@@ -156,7 +157,7 @@ PanelWindow {
 
           Text {
             text: controller.selectedDisplay
-              ? "Assign to " + controller.selectedDisplay.label
+              ? "Assign to " + Model.displayLabel(controller.selectedDisplay)
               : "Select a display"
             textFormat: Text.PlainText
             color: Qt.darker(overlay.foreground, 1.35)
@@ -300,7 +301,7 @@ PanelWindow {
                 + controller.layoutConfirmationSeconds + " seconds."
             if (controller.layoutError !== "") return controller.layoutError
             return controller.layoutDirty
-              ? "Display or workspace changes are ready — click Apply."
+              ? "Display or workspace changes are ready — use Preview layout."
               : "Tab selects · 0–9 assigns workspaces · Arrow keys nudge · S toggles snap · Drag to adjust"
           }
           color: controller.layoutError !== "" ? overlay.urgent : overlay.foreground
@@ -346,7 +347,7 @@ PanelWindow {
             text: controller.layoutConfirmationPending
               ? (controller.layoutProcessAction === "keep"
                  ? "Keeping…" : "Keep (" + controller.layoutConfirmationSeconds + ")")
-              : (controller.layoutApplying ? "Applying…" : "Apply")
+              : (controller.layoutApplying ? "Applying…" : "Preview layout")
             enabled: !controller.layoutApplying
               && (controller.layoutConfirmationPending || controller.layoutDirty)
             foreground: overlay.foreground

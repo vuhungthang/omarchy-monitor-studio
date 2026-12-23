@@ -93,9 +93,9 @@ The shared Omarchy `Button` tooltip renders with automatic text detection and
 does not expose a format override. Monitor Studio therefore keeps EDID-derived
 labels out of those tooltips and uses trusted static workspace guidance there.
 
-## Apply/Keep/Revert transaction
+## Preview/Keep/Revert transaction
 
-1. **Apply** validates proposed and previous states, creates a private runtime
+1. **Preview layout** validates proposed and previous states, creates a private runtime
    transaction, and changes only the live monitor layout.
 2. A detached watchdog waits 15 seconds.
 3. **Keep** claims the transaction, atomically saves the confirmed topology
@@ -156,7 +156,8 @@ labels out of those tooltips and uses trusted static workspace guidance there.
   guarded transaction described above.
 - Schema-v1 `layout.json` is imported atomically as a legacy profile only when
   its monitor set exactly matches the current connected set. Mismatched or
-  malformed v1/v2 state is never applied and never overwritten; the v1 backup
+  malformed state is never applied. A damaged v2 file is set aside under a
+  `.damaged-*` name and the last good `.bak` copy is used; the v1 backup
   remains until the first confirmed v2 Keep.
 
 Match status is deliberately visible: `exact` may restore, `moved` requires an
@@ -172,8 +173,10 @@ set profile. Discovery and Refresh never write profile state.
   success.
 - A hot-plug during confirmation cannot be kept accidentally; the stable
   post-burst snapshot cancels the preview and restores a usable live topology.
-- `hyprctl reload` returns to the user's Hyprland configuration without reading
-  the plugin state file.
+- A single `hyprctl reload` restores the saved layout again. To return to the
+  user's Hyprland configuration, run `apply-layout.sh restore-off` first;
+  repeated reloads, Undo and an unconfirmed restore also pause restore until the
+  connected displays change.
 - Removing the saved JSON prevents the plugin from restoring it on its next
   load.
 

@@ -12,12 +12,12 @@ its brightness, text-size, mirroring, and display-toggle controls.
 
 ### Bar panel
 
-| Overview and arrangement | Profiles |
+| Main view | Profiles |
 | --- | --- |
 | ![Monitor Studio bar overview with mocked monitor names](preview-bar.png) | ![Monitor Studio profile management](preview-bar-profiles.png) |
-| Workspace assignment | Display settings |
+| Workspace assignment (Advanced) | Display settings (Advanced) |
 | ![Monitor Studio workspace assignment](preview-bar-workspaces.png) | ![Monitor Studio resolution, rotation, refresh rate, and scale settings](preview-bar-display-settings.png) |
-| Connected displays | |
+| Connected displays (Advanced) | |
 | ![Monitor Studio identify, refresh, and display controls](preview-bar-connected-displays.png) | |
 
 ### Full-screen arrangement
@@ -25,8 +25,6 @@ its brightness, text-size, mirroring, and display-toggle controls.
 ![Monitor Studio full-screen arrangement with mocked monitor names](preview.png)
 
 ### Saved-profile preview
-
-![Profiles showing a saved layout's pending mode change before preview](docs/proofs/profile-preview-summary.png)
 
 See [saved-profile preview](docs/profile-preview.md) for the confirmation and
 Keep evidence.
@@ -40,7 +38,7 @@ Keep evidence.
   EDID-based recommendations and refresh rates filtered for the selected
   resolution
 - Workspace 1–10 assignment, with workspace 10 displayed as `0`
-- A 15-second Apply/Keep/Revert preview before display changes are saved
+- A 15-second Preview/Keep/Revert step before display changes are saved
 - Identity-aware connected-set profiles with explicit match confidence
 - Saved-profile switching with a change summary and the same 15-second
   Keep/Revert preview
@@ -142,10 +140,12 @@ source and bar placement.
 1. Open the display icon in the Omarchy bar.
 2. Use **Identify** when connector labels are unclear, and **Refresh** after a
    dock, KVM, wireless, or virtual display changes.
-3. Select a display, then arrange it, configure its mode, or assign workspaces;
-   alternatively choose a topology preset.
+3. Choose **Extend**, **Duplicate**, **External only** or **Laptop only**, or
+   drag the screens (or use **Swap sides**) to match your desk. Resolution,
+   scale, rotation, workspaces, text size, connected displays and Display Health
+   are under **Advanced settings**.
 4. Review the compatibility summary before duplicating unlike panels.
-5. Select **Apply** to preview staged changes. Presets preview immediately.
+5. Select **Preview layout** to try staged changes. Presets preview immediately.
 6. To switch between saved setups such as Work and Gaming, open **Profiles**,
    select the monitor icon on a compatible profile, review the listed changes,
    then choose **Preview on screen**. **Keep** updates that profile and makes it
@@ -204,8 +204,7 @@ omarchy shell omarchy.monitor profilePicker   # open the exact-match switcher
 omarchy shell omarchy.monitor undoLast        # preview the entry, if available
 ```
 
-Workspace-only changes are saved immediately when their section's Apply action
-is selected. Arrangement, mode, rotation, scale, anchor, enable/disable, and
+Workspace-only changes are saved immediately when you select **Preview layout**. Arrangement, mode, rotation, scale, anchor, enable/disable, and
 topology-preset changes use the confirmation timer.
 
 ## Profiles and matching
@@ -237,7 +236,9 @@ Kept monitor and workspace settings are stored as validated JSON at:
 ```
 
 The plugin reapplies the active profile when its widget loads only after an
-exact connected-set match. It does not edit `~/.config/hypr/monitors.lua` or
+exact, strongly identified connected-set match, and again after a hotplug or
+config reload. Such a restore skips the countdown and sends a notification with
+**Undo**; the countdown is used if the screens do not end up as saved. It does not edit `~/.config/hypr/monitors.lua` or
 replace unrelated monitor rules. The single-entry Undo, opt-in lid rules and
 bounded event journal live beside the profile store:
 
@@ -247,7 +248,9 @@ bounded event journal live beside the profile store:
 $XDG_RUNTIME_DIR/omarchy-monitor-studio/events.json
 ```
 
-The event journal is private runtime state and is cleared on logout. Undo and
+The event journal is private runtime state and is cleared on logout. The
+previous profile file is kept as `profiles.json.bak`; a damaged file is set
+aside, the last good copy is used, and you are notified. Undo and
 lid rules are private user state; removing them only discards recovery history
 or the opt-in lid automation. During Keep, the confirmed state is
 re-enumerated and repaired through the runtime monitor transaction without a
