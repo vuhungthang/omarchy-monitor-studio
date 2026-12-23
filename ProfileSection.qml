@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -261,10 +262,10 @@ ExpandableSection {
       width: parent.width
       implicitHeight: content.implicitHeight + Style.spacing.controlPaddingY * 2
       color: modelData.id === root.activeProfileId
-        ? Style.selectedFillFor(root.foreground, Color.accent)
+        ? Style.selectedFillFor(root.foreground, Commons.Color.accent)
         : Style.normalFillFor(root.foreground)
       borderSpec: Border.controlSpec(modelData.id === root.activeProfileId ? "selected" : "normal",
-                                     root.foreground, Color.accent)
+                                     root.foreground, Commons.Color.accent)
       radius: Style.cornerRadius
 
       Column {
@@ -344,7 +345,7 @@ ExpandableSection {
               focusable: true
               enabled: !root.busy
               foreground: root.foreground
-              hoverColor: Color.urgent
+              hoverColor: Commons.Color.urgent
               onClicked: root.deleteRequested(modelData.id)
             }
           }

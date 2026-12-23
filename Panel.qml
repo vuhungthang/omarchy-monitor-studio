@@ -5,6 +5,7 @@ import Quickshell.Hyprland
 import Quickshell.Io
 import qs.Ui
 import qs.Commons
+import qs.Commons as Commons
 import "Model.js" as Model
 import "TopologyModel.js" as Topology
 import "DisplayEventModel.js" as DisplayEvents
@@ -2574,7 +2575,7 @@ Panel {
               clip: true
               radius: Style.cornerRadius
               color: Style.normalFillFor(root.bar.foreground)
-              borderSpec: Border.controlSpec("normal", root.bar.foreground, Color.accent)
+              borderSpec: Border.controlSpec("normal", root.bar.foreground, Commons.Color.accent)
               onWidthChanged: root.scheduleDisplayLayoutReset()
 
               Repeater {
@@ -2622,7 +2623,7 @@ Panel {
                   y: 0
                   width: 1
                   height: arrangementCanvas.height
-                  color: Color.accent
+                  color: Commons.Color.accent
                   opacity: 0.8
                   z: 6
                   visible: root.layoutDragging && root.snapEnabled
@@ -2637,7 +2638,7 @@ Panel {
                   y: root.activeLayoutPadding + modelData * root.layoutScale
                   width: arrangementCanvas.width
                   height: 1
-                  color: Color.accent
+                  color: Commons.Color.accent
                   opacity: 0.8
                   z: 6
                   visible: root.layoutDragging && root.snapEnabled
@@ -2655,7 +2656,7 @@ Panel {
                 tooltipText: "Open full-screen arrangement"
                 enabled: !root.layoutApplying
                 foreground: root.bar.foreground
-                background: Color.popups.background
+                background: Commons.Color.popups.background
                 fontFamily: root.bar.fontFamily
                 iconSize: Style.font.subtitle
                 horizontalPadding: Style.space(6)
@@ -2669,8 +2670,8 @@ Panel {
               visible: root.layoutConfirmationPending
               width: parent.width
               implicitHeight: confirmationText.implicitHeight + Style.spacing.controlPaddingY * 2
-              color: Style.selectedFillFor(root.bar.foreground, Color.accent)
-              borderSpec: Border.controlSpec("selected", root.bar.foreground, Color.accent)
+              color: Style.selectedFillFor(root.bar.foreground, Commons.Color.accent)
+              borderSpec: Border.controlSpec("selected", root.bar.foreground, Commons.Color.accent)
               radius: Style.cornerRadius
 
               Text {
@@ -3086,8 +3087,8 @@ Panel {
               visible: root.selectedDisplay && !!root.selectedDisplay.mirrorOf && root.selectedDisplay.mirrorOf !== "none"
               width: parent.width
               implicitHeight: mirrorInfoText.implicitHeight + Style.spacing.controlPaddingY * 2
-              color: Style.selectedFillFor(root.bar.foreground, Color.accent)
-              borderSpec: Border.controlSpec("selected", root.bar.foreground, Color.accent)
+              color: Style.selectedFillFor(root.bar.foreground, Commons.Color.accent)
+              borderSpec: Border.controlSpec("selected", root.bar.foreground, Commons.Color.accent)
               radius: Style.cornerRadius
 
               Text {

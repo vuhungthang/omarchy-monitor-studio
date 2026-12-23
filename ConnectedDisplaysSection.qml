@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 import "TopologyModel.js" as Topology
@@ -86,8 +87,8 @@ ExpandableSection {
         && root.selectedIndex === index
       current: modelData && modelData.focused
       foreground: root.foreground
-      fill: Style.hoverFillFor(root.foreground, Color.accent)
-      currentFill: Style.selectedFillFor(root.foreground, Color.accent)
+      fill: Style.hoverFillFor(root.foreground, Commons.Color.accent)
+      currentFill: Style.selectedFillFor(root.foreground, Commons.Color.accent)
       implicitHeight: monitorInner.implicitHeight + Style.spacing.xl
       opacity: canToggle ? 1.0 : 0.55
 
