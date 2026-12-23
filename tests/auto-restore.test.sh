@@ -46,8 +46,10 @@ old_id=$id
 id=$(applied_id)
 test "$id" != "$old_id"
 bash "$script" restore-undo "$old_id"
+bash "$script" restore-on
 test "$(live_x)" = 0
 bash "$script" restore-undo "$id"
+bash "$script" restore-on
 test "$(live_x)" = 100
 test ! -e "$XDG_RUNTIME_DIR/omarchy-monitor-studio/auto-applied.json"
 
@@ -56,6 +58,7 @@ HYPRCTL_DEFER_APPLY_POLLS=5 bash "$script" auto-restore "$generation" allow "" r
 test "$(bash "$script" pending)" = '{}'
 test "$(live_x)" = 0
 bash "$script" restore-undo "$(applied_id)"
+bash "$script" restore-on
 test "$(live_x)" = 100
 
 # If the screens do not end up as saved, keep the 15-second preview instead.
@@ -66,6 +69,7 @@ id=$(bash "$script" pending | jq -r .id)
 test ! -e "$XDG_RUNTIME_DIR/omarchy-monitor-studio/auto-applied.json"
 grep -Fx 'open' "$NOTIFY_LOG"
 bash "$script" restore-undo "$id"
+bash "$script" restore-on
 test "$(bash "$script" pending)" = '{}'
 cp "$root/saved-monitors-baseline" "$HYPRCTL_MONITORS" 2>/dev/null || cp "$root/drifted-monitors" "$HYPRCTL_MONITORS"
 

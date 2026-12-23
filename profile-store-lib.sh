@@ -68,6 +68,23 @@ profile_store_load() {
   local file
   file=$(profile_store_file)
   [[ -r $file ]] || return 1
+  profile_store_valid "$file" && return 0
+  # Never let a damaged file be silently replaced by an empty one.
+  local damaged
+  damaged="$file.damaged-$(date +%s%N)"
+  mv "$file" "$damaged" || return 1
+  local outcome="set aside" status=1
+  if [[ -r $file.bak ]] && profile_store_valid "$file.bak" && cp "$file.bak" "$file"; then
+    outcome="replaced with the last good copy" status=0
+  fi
+  # A notification, because the read that notices this may discard its output.
+  omarchy notification send -u critical "Saved display profiles were damaged" \
+    "They were $outcome. The damaged file is ${damaged##*/}." >/dev/null 2>&1 || true
+  echo "Saved profiles were damaged and $outcome (kept as ${damaged##*/})" >&2
+  return "$status"
+}
+
+profile_store_valid() {
   jq -e '
     .schemaVersion == 2 and
     (.activeProfileId | type == "string") and
@@ -90,7 +107,7 @@ profile_store_load() {
       (((.matchPolicy // {}).identities // []) | type == "array") and
       (.createdAt | type == "string") and
       (.updatedAt | type == "string"))
-  ' "$file" >/dev/null
+  ' "$1" >/dev/null 2>&1
 }
 
 profile_store_save() {
@@ -100,7 +117,16 @@ profile_store_save() {
   # Callers test this status, which turns set -e off, so check every step.
   mkdir -p "$state_root" || return 1
   stage=$(mktemp "$state_root/.profiles.XXXXXX") || return 1
-  if ! printf '%s\n' "$store" >"$stage" || ! mv "$stage" "$(profile_store_file)"; then
+  if ! printf '%s\n' "$store" >"$stage"; then
+    rm -f "$stage"
+    return 1
+  fi
+  local file
+  file=$(profile_store_file)
+  if [[ -r $file ]] && profile_store_valid "$file"; then
+    cp "$file" "$file.bak" 2>/dev/null || true
+  fi
+  if ! mv "$stage" "$file"; then
     rm -f "$stage"
     return 1
   fi

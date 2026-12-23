@@ -15,6 +15,11 @@ All notable user-visible changes to Monitor Studio will be documented here.
 
 ### Fixed
 
+- Undo of a restore stays undone, and repeated `hyprctl reload` pauses restore;
+  `restore-off` and `restore-on` control it explicitly.
+- A Keep that fails near the end of the countdown is reverted.
+- A damaged profile file is preserved and the last good copy is used.
+- An older Undo notification no longer overwrites a newer change.
 - Keep no longer saves the old position when the layout shifts during the
   countdown, and reports an error when nothing could be saved.
 - Keep errors are shown in the countdown window.

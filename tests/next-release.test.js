@@ -63,3 +63,8 @@ assert.equal(h.root.burstRestoreBlocked,true, 'read-only initial refresh must no
 h=harness({burstRestoreBlocked:true});h.run('a');
 assert.equal(h.root.burstRestoreBlocked,false, 'unchanged settled generation clears the burst latch');
 console.log('QML snapshot control-flow tests passed');
+
+// Being busy is not the same as the user editing: only editing blocks restore.
+const guardRule = qml.match(/readonly property bool blocksAutoRestore:[\s\S]*?(?=\n\s*on)/)[0];
+assert.doesNotMatch(guardRule, /layoutApplying|profileActionBusy/);
+assert.match(guardRule, /layoutDirty/);

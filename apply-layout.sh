@@ -508,6 +508,7 @@ persist_state() {
   fi
 
   profile_store_save "$store" || return 1
+  rm -f "$runtime_root/auto-applied.json"
   # The v1 backup has now been superseded by a confirmed v2 profile.
   rm -f "$layout_file"
 }
@@ -720,6 +721,16 @@ snapshot_payload() {
 # generation fence survives per-screen widget recreation and Undo/watchdog.
 # Observing a different connected set re-arms it, even when that set is unknown
 # or editing/busy prevents restoration. Skipped generations are not retried.
+# Automatic restore must never fight the user. A pause lasts until the connected
+# monitors change; the off switch lasts until a layout is kept.
+pause_auto_restore() {
+  [[ -z $1 ]] || printf '%s\n' "$1" >"$runtime_root/restore-paused"
+}
+
+restore_off_file() {
+  printf '%s/restore-off\n' "$state_root"
+}
+
 auto_restore_layout() {
   local expected="$1" permission="$2" lid="${3:-}" rearm="${4:-}"
   local snapshot generation fence status store profile monitors previous id
@@ -727,12 +738,16 @@ auto_restore_layout() {
   snapshot=$(monitor_snapshot) || return 2
   generation=$(jq -r .hardwareGeneration <<<"$snapshot")
   [[ $generation == "$expected" ]] || return 0
+  if [[ -f $runtime_root/restore-paused && $(<"$runtime_root/restore-paused") != "$generation" ]]; then
+    rm -f "$runtime_root/restore-paused" "$runtime_root/reload-restore"
+  fi
   fence=$generation
   [[ -z $lid ]] || fence="$generation:$lid"
   # A config reload drops runtime monitor rules, so it re-arms the same generation.
   [[ $rearm == rearm || ! -f $runtime_root/auto-generation || $(<"$runtime_root/auto-generation") != "$fence" ]] || return 0
   printf '%s\n' "$fence" >"$runtime_root/auto-generation"
   [[ $permission == allow ]] || return 0
+  [[ ! -e $(restore_off_file) && ! -f $runtime_root/restore-paused ]] || return 0
   has_active_transaction && return 0
   profile_store_load || return 0
   store=$(<"$(profile_store_file)")
@@ -782,6 +797,22 @@ auto_restore_layout() {
   validate_proposal "$monitors" "$snapshot" || return 0
   previous=$(snapshot_payload "$snapshot") || return 2
   previous=$(enrich_vrr_from_active_profile "$previous" "$store") || return 2
+  # Two reload restores in a row mean someone is reloading to get out of this
+  # layout, which the documentation tells them to do.
+  if [[ $rearm == rearm ]]; then
+    local last_at="" last_generation="" now
+    now=$(date +%s)
+    [[ ! -f $runtime_root/reload-restore ]] || read -r last_at last_generation <"$runtime_root/reload-restore"
+    if [[ $last_generation == "$generation" ]] \
+        && (( now - last_at < ${RESTORE_RELOAD_WINDOW:-60} )); then
+      pause_auto_restore "$generation"
+      event_journal_append restore paused "Automatic restore paused after repeated reloads"
+      omarchy notification send -u normal -t 15000 "Display restore paused" \
+        "It resumes when you keep a layout or reconnect a display." >/dev/null 2>&1 || true
+      return 0
+    fi
+    printf '%s %s\n' "$now" "$generation" >"$runtime_root/reload-restore"
+  fi
   id="auto-$(date +%s%N)"
   preview_layout "$id" "$monitors" "$previous" "$(jq -c '.topology.workspaces // {}' <<<"$profile")" topology "$(jq -r '.topology.anchor // ""' <<<"$profile")" "" "" 0 "$generation" || return
   if finish_auto_restore "$id" "$chosen"; then
@@ -843,6 +874,7 @@ undo_auto_restore() {
   topology_matches_snapshot "$(jq -c .proposed "$record")" "$snapshot" || return 0
   apply_payload_settled "$(jq -c .previous "$record")" || return 1
   apply_workspace_payload "$(jq -c .previousWorkspaces "$record")" || true
+  pause_auto_restore "$(monitor_snapshot | jq -r .hardwareGeneration)"
   base_active=$(jq -r .baseActive "$record")
   [[ -z $base_active ]] || profile_store_select "$base_active" || true
   rm -f "$record"
@@ -1292,6 +1324,7 @@ keep_layout() {
     write_undo_entry "$previous" "$previous_workspaces" \
       "$confirmed_payload" "$confirmed_workspaces" "$anchor" "$base_active" || true
   fi
+  rm -f "$runtime_root/restore-paused" "$runtime_root/reload-restore" "$(restore_off_file)"
   event_journal_append preview kept "Confirmed ${variant:-layout} display change"
   cleanup_transaction "$transaction_dir"
 }
@@ -1333,6 +1366,9 @@ revert_layout() {
     rmdir "$transaction_dir/claim" 2>/dev/null || true
     return 1
   fi
+  # Undone or unconfirmed automatic restores must not come back on a reload.
+  [[ $1 != auto-* ]] \
+    || pause_auto_restore "$(cat "$transaction_dir/base-hardware-generation" 2>/dev/null || true)"
   event_journal_append preview "$reason" "Preview ${reason} for ${scope:-layout}"
   cleanup_transaction "$transaction_dir"
 }
@@ -1487,7 +1523,7 @@ import_profiles_command() {
 command=${1:-}
 
 case "$command" in
-  preview|keep|revert|revert-pending|cancel-stale|watchdog|restore|auto-restore|restore-undo|pending|profile-preview|undo-last|undo-status|event|events|lid-rules-set|import-profiles|import-profiles-clipboard|save-workspaces|profile-action)
+  preview|keep|revert|revert-pending|cancel-stale|watchdog|restore|restore-off|restore-on|auto-restore|restore-undo|pending|profile-preview|undo-last|undo-status|event|events|lid-rules-set|import-profiles|import-profiles-clipboard|save-workspaces|profile-action)
     prepare_runtime_root
     ;;
 esac
@@ -1531,7 +1567,23 @@ case "$command" in
     validate_id "$transaction_id" || exit 2
     [[ $3 =~ ^[0-9]+$ ]] || exit 2
     sleep "$3"
+    # A running Keep owns the claim; wait to see whether it succeeds.
+    for ((attempt = 0; attempt < 300; attempt++)); do
+      [[ -d $runtime_root/$transaction_id/claim ]] || break
+      sleep 0.1
+    done
     revert_layout "$transaction_id" "timed-out"
+    ;;
+  restore-off)
+    (( $# == 1 )) || exit 2
+    mkdir -p "$state_root"
+    : >"$(restore_off_file)"
+    echo "Automatic display restore is off until you keep a layout or run restore-on"
+    ;;
+  restore-on)
+    (( $# == 1 )) || exit 2
+    rm -f "$(restore_off_file)" "$runtime_root/restore-paused" "$runtime_root/reload-restore"
+    echo "Automatic display restore is on"
     ;;
   restore-undo)
     (( $# == 2 )) && [[ $2 =~ ^auto-[0-9]+$ ]] || exit 2
@@ -1681,7 +1733,7 @@ case "$command" in
     save_workspace_layout "$2" "$3" "${4:-}"
     ;;
   *)
-    echo "Usage: apply-layout.sh preview ID PROPOSED_JSON PREVIOUS_JSON WORKSPACES_JSON [SCOPE] [ANCHOR] [PRESET] [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] | keep ID [update-profile|fork-profile PROFILE_ID] | revert ID | revert-pending | cancel-stale ID | auto-restore GENERATION allow|block [LID_STATE] [rearm] | restore-undo AUTO_ID | restore | pending | profiles | profile-preview ID [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] [CURRENT_WORKSPACES_JSON] | profile-action ACTION ID [VALUE] | save-workspaces MONITORS_JSON WORKSPACES_JSON [ANCHOR] | undo-last [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] [CURRENT_WORKSPACES_JSON] | undo-status | event TYPE CODE [DETAIL] | events | export-profile ID [true|false] | import-profiles JSON|- | import-profiles-clipboard | lid-rules | lid-rules-set OPEN_ID CLOSED_ID | lid-rules-disable | lid-state" >&2
+    echo "Usage: apply-layout.sh preview ID PROPOSED_JSON PREVIOUS_JSON WORKSPACES_JSON [SCOPE] [ANCHOR] [PRESET] [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] | keep ID [update-profile|fork-profile PROFILE_ID] | revert ID | revert-pending | cancel-stale ID | auto-restore GENERATION allow|block [LID_STATE] [rearm] | restore-undo AUTO_ID | restore | restore-off | restore-on | pending | profiles | profile-preview ID [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] [CURRENT_WORKSPACES_JSON] | profile-action ACTION ID [VALUE] | save-workspaces MONITORS_JSON WORKSPACES_JSON [ANCHOR] | undo-last [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] [CURRENT_WORKSPACES_JSON] | undo-status | event TYPE CODE [DETAIL] | events | export-profile ID [true|false] | import-profiles JSON|- | import-profiles-clipboard | lid-rules | lid-rules-set OPEN_ID CLOSED_ID | lid-rules-disable | lid-state" >&2
     exit 2
     ;;
 esac

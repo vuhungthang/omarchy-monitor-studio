@@ -130,9 +130,10 @@ Panel {
   property bool anchorDirty: false
   property var profileMatch: ({ status: "new", profileId: "", matches: [] })
   property string sessionGuardId: SessionGuard.register()
+  // Editing only: short busy states are deferred separately, not blocked.
   readonly property bool blocksAutoRestore: root.layoutDirty || root.layoutDragging
-    || root.arrangementEditing || root.expandedLayoutOpen || root.layoutApplying
-    || root.layoutConfirmationPending || root.profileActionBusy || root.healthOpen
+    || root.arrangementEditing || root.expandedLayoutOpen
+    || root.layoutConfirmationPending || root.healthOpen
   onBlocksAutoRestoreChanged: {
     SessionGuard.setBlocked(root.sessionGuardId, root.blocksAutoRestore)
     if (root.blocksAutoRestore && root.displayTransitioning) root.burstRestoreBlocked = true

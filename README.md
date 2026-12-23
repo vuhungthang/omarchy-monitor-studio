@@ -261,11 +261,17 @@ imported only when its connector set exactly matches. Migration is atomic and
 idempotent; the legacy backup is removed only after the first successful
 schema-v2 Keep.
 
-If a saved layout causes trouble, reload Hyprland before reopening the plugin:
+If a saved layout causes trouble, turn automatic restore off, then reload
+Hyprland:
 
 ```bash
+bash ~/.config/omarchy/plugins/io.github.vuhungthang.monitor-studio/apply-layout.sh restore-off
 hyprctl reload
 ```
+
+Restore stays off until you keep a layout or run `apply-layout.sh restore-on`.
+Running `hyprctl reload` twice within a minute also pauses it, as do Undo and an
+unconfirmed restore, until a display is reconnected.
 
 To discard only Monitor Studio's saved profiles, remove `profiles.json`, then
 run `hyprctl reload`. Your own `monitors.lua` remains the fallback. Before the
