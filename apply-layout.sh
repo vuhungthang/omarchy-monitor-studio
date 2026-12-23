@@ -849,10 +849,15 @@ finish_auto_restore() {
   anchor=$(<"$dir/anchor.json")
   wait_for_topology "$proposed" || return 1
   claim_transaction "$dir" || return 1
+  unsaved_workspaces=$workspaces
+  unsaved_previous=$previous_workspaces
+  unsaved_layout=$proposed
   if ! apply_workspace_payload "$workspaces" || ! profile_store_select "$chosen"; then
-    rmdir "$dir/claim" 2>/dev/null || true
+    release_claim
+    unsaved_workspaces=""
     return 1
   fi
+  unsaved_workspaces=""
   jq -cn --arg id "$id" --argjson proposed "$proposed" --argjson previous "$previous" \
     --argjson previousWorkspaces "$previous_workspaces" --arg baseActive "$base_active" \
     '{id: $id, proposed: $proposed, previous: $previous,
@@ -1128,7 +1133,30 @@ pending_transaction() {
 }
 
 claim_transaction() {
-  mkdir "$1/claim" 2>/dev/null
+  mkdir "$1/claim" 2>/dev/null || return 1
+  # Any exit, including a failed command under set -e, must give the claim back,
+  # or neither Revert nor the countdown can touch the transaction again.
+  held_claim="$1/claim"
+  trap release_claim EXIT
+}
+
+# Set unsaved_workspaces before applying workspace rules that are not saved yet.
+release_claim() {
+  if [[ -n ${unsaved_workspaces:-} ]]; then
+    restore_workspaces "$unsaved_workspaces" "$unsaved_previous" "$unsaved_layout" || true
+  fi
+  rmdir "$held_claim" 2>/dev/null || true
+}
+
+restore_workspaces() {
+  local applied="$1" previous="$2" layout="$3"
+  # A rule cannot be removed at runtime, so reload when the change added one.
+  if ! jq -ne --argjson a "$applied" --argjson p "$previous" \
+      '($a | keys) - ($p | keys) == []' >/dev/null; then
+    hyprctl reload >/dev/null
+    apply_payload_settled "$layout" || true
+  fi
+  apply_workspace_payload "$previous"
 }
 
 preview_layout() {
@@ -1281,8 +1309,10 @@ keep_layout() {
       return 1
     fi
   fi
+  unsaved_workspaces=$workspaces
+  unsaved_previous=$previous_workspaces
+  unsaved_layout=$proposed
   if ! apply_workspace_payload "$workspaces"; then
-    rmdir "$transaction_dir/claim" 2>/dev/null || true
     return 1
   fi
 
@@ -1311,9 +1341,9 @@ keep_layout() {
   if ! persist_state "$confirmed_payload" "$workspaces" \
       "$profile_choice" "$source_profile_id" "$anchor" "$variant"; then
     echo "Could not save the display profile; nothing was saved" >&2
-    rmdir "$transaction_dir/claim" 2>/dev/null || true
     return 1
   fi
+  unsaved_workspaces=""
 
   # A Kept Undo preview consumes the entry. Every other Keep records one new
   # recovery entry from the state that existed before this confirmation.

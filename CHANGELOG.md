@@ -27,6 +27,8 @@ All notable user-visible changes to Monitor Studio will be documented here.
 - Keep errors are shown in the countdown window.
 - The saved profile is restored again after a Hyprland config reload.
 - A restore that arrives while the panel is briefly busy is retried.
+- A Keep that fails for any reason leaves Revert and the countdown working.
+- A Keep that fails puts the previous workspace assignments back.
 - The full-screen editor names the selected display instead of showing
   "undefined", and its button reads **Preview layout** like the panel's.
 

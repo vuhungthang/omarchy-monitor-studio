@@ -79,4 +79,27 @@ grep -F 'damaged' "$NOTIFY_LOG"
 grep -qx '{broken' "$state"/profiles.json.damaged-*
 test "$(jq '.profiles|length' "$state/profiles.json")" -ge "$count"
 
+# A monitor read that fails during Keep must not leave the transaction locked.
+drift 0
+bash "$script" preview unreadable "$(layout 500)" "$(layout 0)" '{}'
+cp "$HYPRCTL_MONITORS" "$root/saved-monitors"; echo broken >"$HYPRCTL_MONITORS"
+if bash "$script" keep unreadable; then echo 'Keep should have failed' >&2; exit 1; fi
+cp "$root/saved-monitors" "$HYPRCTL_MONITORS"
+bash "$script" revert unreadable
+test "$(live_x)" = 0
+test ! -d "$run/unreadable"
+
+# A Keep that cannot save must put the workspace assignments back too.
+export HYPRCTL_WORKSPACERULES="$root/rules"
+printf '[{"workspaceString":"1","monitor":"DP-1"}]' >"$HYPRCTL_WORKSPACERULES"
+rules() { jq -c 'map(.workspaceString) | sort' "$HYPRCTL_WORKSPACERULES"; }
+bash "$script" preview unsaved "$(layout 500)" "$(layout 0)" '{"3":"DP-1"}'
+chmod 500 "$state"
+if bash "$script" keep unsaved; then echo 'Keep should have failed' >&2; exit 1; fi
+chmod 700 "$state"
+test "$(rules)" = '["1"]'
+test "$(live_x)" = 500
+bash "$script" revert unsaved
+test "$(live_x)" = 0
+
 echo 'recovery tests passed'

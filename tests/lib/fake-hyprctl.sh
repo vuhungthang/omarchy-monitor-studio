@@ -38,6 +38,10 @@ if [[ $1 == workspacerules ]]; then
   fi
   exit 0
 fi
+# A real reload drops runtime workspace rules.
+if [[ $1 == reload && -n ${HYPRCTL_WORKSPACERULES:-} ]]; then
+  printf '[]\n' >"$HYPRCTL_WORKSPACERULES"
+fi
 if [[ $1 == eval ]]; then
   if [[ -n ${HYPRCTL_EVAL_DELAY:-} ]]; then sleep "$HYPRCTL_EVAL_DELAY"; fi
   printf '%s\n' "eval $2" >>"$HYPRCTL_LOG"
