@@ -22,7 +22,7 @@ its brightness, text-size, mirroring, and display-toggle controls.
 
 ### Full-screen arrangement
 
-![Monitor Studio full-screen arrangement with mocked monitor names](preview.png)
+![Monitor Studio full-screen arrangement with mocked monitor names](preview-arrangement.png)
 
 ### Saved-profile preview
 
