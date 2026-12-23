@@ -648,3 +648,22 @@ function display(overrides) {
 }
 
 console.log("layout model tests passed")
+
+// Swap sides keeps the two tiles touching and within the same span.
+{
+  const assert = require("node:assert/strict")
+  const Model = require("../Model.js")
+  const items = [
+    { name: "a", logicalX: 0, logicalY: 0, logicalWidth: 100, logicalHeight: 50, x: 10, y: 10 },
+    { name: "b", logicalX: 100, logicalY: 0, logicalWidth: 60, logicalHeight: 50, x: 60, y: 10 }
+  ]
+  const swapped = Model.swapDisplaySides(items, 0.5)
+  assert.deepEqual(swapped.map(i => [i.name, i.logicalX, i.x]), [["a", 60, 40], ["b", 0, 10]])
+  assert.deepEqual(Model.swapDisplaySides(swapped, 0.5).map(i => [i.logicalX, i.x]), [[0, 10], [100, 60]])
+  const stacked = Model.swapDisplaySides([
+    { name: "a", logicalX: 0, logicalY: 0, logicalWidth: 100, logicalHeight: 40, x: 0, y: 0 },
+    { name: "b", logicalX: 0, logicalY: 40, logicalWidth: 100, logicalHeight: 80, x: 0, y: 20 }
+  ], 0.5)
+  assert.deepEqual(stacked.map(i => [i.logicalY, i.y]), [[80, 40], [0, 0]])
+  assert.equal(Model.swapDisplaySides([items[0]], 0.5).length, 1)
+}

@@ -58,4 +58,12 @@ assert.deepEqual(Events.refreshIntent("manual"), {
 assert.equal(Events.refreshIntent("poll").queueIfBusy, true)
 assert.equal(Events.refreshIntent("poll").bypassDebounce, false)
 
+
+// Short busy states defer the restore; user editing still consumes it.
+assert.equal(Events.autoRestoreDeferred({ applying: true }), true)
+assert.equal(Events.autoRestoreDeferred({ profileBusy: true }), true)
+assert.equal(Events.autoRestoreDeferred({ applying: true, dirty: true }), false)
+assert.equal(Events.autoRestoreDeferred({ editing: true }), false)
+assert.equal(Events.autoRestoreDeferred({ applying: true, pending: true }), false)
+assert.equal(Events.autoRestoreDeferred({}), false)
 console.log("display event model tests passed")

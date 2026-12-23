@@ -97,10 +97,13 @@ profile_store_save() {
   local store="$1"
   local stage
   umask 077
-  mkdir -p "$state_root"
-  stage=$(mktemp "$state_root/.profiles.XXXXXX")
-  printf '%s\n' "$store" >"$stage"
-  mv "$stage" "$(profile_store_file)"
+  # Callers test this status, which turns set -e off, so check every step.
+  mkdir -p "$state_root" || return 1
+  stage=$(mktemp "$state_root/.profiles.XXXXXX") || return 1
+  if ! printf '%s\n' "$store" >"$stage" || ! mv "$stage" "$(profile_store_file)"; then
+    rm -f "$stage"
+    return 1
+  fi
 }
 
 profile_store_connected_names() {

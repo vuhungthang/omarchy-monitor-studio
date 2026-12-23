@@ -10,6 +10,7 @@ Column {
   required property string fontFamily
   property string summary: ""
   property bool expanded: false
+  property bool hasCursor: false
   property real contentSpacing: Style.space(8)
   default property alias sectionContent: body.data
 
@@ -33,6 +34,7 @@ Column {
     leftAlign: true
     bordered: true
     selected: section.expanded
+    hasCursor: section.hasCursor
     focusable: true
     onClicked: section.toggleRequested()
 

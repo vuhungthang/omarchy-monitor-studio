@@ -2,6 +2,25 @@
 
 All notable user-visible changes to Monitor Studio will be documented here.
 
+## [Unreleased]
+
+### Changed
+
+- Simpler panel: presets and arrangement first, with **Swap sides** and
+  **Preview layout** (was Apply); text size, workspaces, display settings,
+  connected displays and health moved under **Advanced settings**.
+- An exact, strongly identified profile is restored without the 15-second
+  countdown, with an Undo notification. The preview is still used when the
+  screens do not end up as saved.
+
+### Fixed
+
+- Keep no longer saves the old position when the layout shifts during the
+  countdown, and reports an error when nothing could be saved.
+- Keep errors are shown in the countdown window.
+- The saved profile is restored again after a Hyprland config reload.
+- A restore that arrives while the panel is briefly busy is retried.
+
 ## [1.1.0] - 2026-11-28
 
 ### Added

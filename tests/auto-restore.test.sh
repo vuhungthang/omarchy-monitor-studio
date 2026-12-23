@@ -19,17 +19,56 @@ bash "$script" preview seed "$proposal" "$proposal" '{}'
 bash "$script" keep seed
 jq '.[0].x=100' "$HYPRCTL_MONITORS" > "$root/tmp"; mv "$root/tmp" "$HYPRCTL_MONITORS"
 generation=$(bash -c 'source "$1/monitor-snapshot-lib.sh"; monitor_snapshot' _ "$(dirname "$script")" | jq -r .hardwareGeneration)
-bash "$script" auto-restore "$generation" allow
-pending=$(bash "$script" pending)
-jq -e '.id | startswith("auto-")' <<< "$pending" >/dev/null
-id=$(jq -r .id <<< "$pending")
-test -f "$NOTIFY_LOG"
-grep -Fx -- '--exec' "$NOTIFY_LOG"
-grep -Fx 'restore-undo' "$NOTIFY_LOG"
-grep -Fx 'open' "$NOTIFY_LOG"
-bash "$script" restore-undo "$id"
+store="$XDG_STATE_HOME/omarchy/monitor-studio/profiles.json"
+cp "$store" "$root/kept-store"
+cp "$HYPRCTL_MONITORS" "$root/drifted-monitors"
+live_x() { jq -r '.[0].x' "$HYPRCTL_MONITORS"; }
+applied_id() { jq -r .id "$XDG_RUNTIME_DIR/omarchy-monitor-studio/auto-applied.json"; }
+
+# A trusted exact profile is applied without a countdown and can be undone.
 bash "$script" auto-restore "$generation" allow
 test "$(bash "$script" pending)" = '{}'
+test "$(live_x)" = 0
+cmp <(jq -S .profiles "$store") <(jq -S .profiles "$root/kept-store")
+id=$(applied_id)
+[[ $id == auto-* ]]
+grep -Fx -- '--exec' "$NOTIFY_LOG"
+grep -Fx 'restore-undo' "$NOTIFY_LOG"
+grep -Fx "$id" "$NOTIFY_LOG"
+# Same generation is not applied again, unless a config reload re-arms it.
+cp "$root/drifted-monitors" "$HYPRCTL_MONITORS"
+bash "$script" auto-restore "$generation" allow
+test "$(live_x)" = 100
+bash "$script" auto-restore "$generation" allow "" rearm
+test "$(live_x)" = 0
+# The older notification cannot undo the newer restore.
+old_id=$id
+id=$(applied_id)
+test "$id" != "$old_id"
+bash "$script" restore-undo "$old_id"
+test "$(live_x)" = 0
+bash "$script" restore-undo "$id"
+test "$(live_x)" = 100
+test ! -e "$XDG_RUNTIME_DIR/omarchy-monitor-studio/auto-applied.json"
+
+# A compositor that applies the rules a few polls late still counts.
+HYPRCTL_DEFER_APPLY_POLLS=5 bash "$script" auto-restore "$generation" allow "" rearm
+test "$(bash "$script" pending)" = '{}'
+test "$(live_x)" = 0
+bash "$script" restore-undo "$(applied_id)"
+test "$(live_x)" = 100
+
+# If the screens do not end up as saved, keep the 15-second preview instead.
+: > "$NOTIFY_LOG"
+HYPRCTL_IGNORE_EVAL=1 bash "$script" auto-restore "$generation" allow "" rearm
+id=$(bash "$script" pending | jq -r .id)
+[[ $id == auto-* ]]
+test ! -e "$XDG_RUNTIME_DIR/omarchy-monitor-studio/auto-applied.json"
+grep -Fx 'open' "$NOTIFY_LOG"
+bash "$script" restore-undo "$id"
+test "$(bash "$script" pending)" = '{}'
+cp "$root/saved-monitors-baseline" "$HYPRCTL_MONITORS" 2>/dev/null || cp "$root/drifted-monitors" "$HYPRCTL_MONITORS"
+
 # Unknown observations re-arm a later reconnect; a blocked generation is
 # consumed, not retried when editing ends. Store bytes stay unchanged.
 store="$XDG_STATE_HOME/omarchy/monitor-studio/profiles.json"
@@ -49,16 +88,17 @@ cp "$root/saved-monitors" "$HYPRCTL_MONITORS"
 observe block
 observe allow
 test "$(bash "$script" pending)" = '{}'
-# A genuinely observed disconnect followed by the trusted set can preview again.
+# A genuinely observed disconnect followed by the trusted set restores again.
 printf '[]' > "$HYPRCTL_MONITORS"; observe
 cp "$root/saved-monitors" "$HYPRCTL_MONITORS"; observe
-new_id=$(bash "$script" pending | jq -r .id)
-test "$new_id" != null
-# The stale notification is transaction-specific and cannot undo the new one.
-bash "$script" restore-undo "$id"
-test "$(bash "$script" pending | jq -r .id)" = "$new_id"
+test "$(live_x)" = 0
+test "$(bash "$script" pending)" = '{}'
+new_id=$(applied_id)
+# A later manual change makes the notification Undo a no-op.
+jq '.[0].x=300' "$HYPRCTL_MONITORS" > "$root/tmp"; mv "$root/tmp" "$HYPRCTL_MONITORS"
 bash "$script" restore-undo "$new_id"
-cmp "$store" "$root/saved-store"
+test "$(live_x)" = 300
+cmp <(jq -S .profiles "$store") <(jq -S .profiles "$root/saved-store")
 # Legacy connector-only exact matches are not trusted for auto restore.
 printf '[]' > "$HYPRCTL_MONITORS"; observe
 jq '.profiles[0].matchPolicy.identities=[]' "$root/saved-store" > "$store"

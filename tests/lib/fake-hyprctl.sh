@@ -110,6 +110,12 @@ if [[ $1 == eval ]]; then
     cp "$before_state" "$HYPRCTL_MONITORS"
     printf '%s\n' "$HYPRCTL_DEFER_UNMIRROR_POLLS" >"$HYPRCTL_MONITORS.pending-polls"
   fi
+  # A compositor that applies monitor rules on a later render pass.
+  if [[ ${HYPRCTL_DEFER_APPLY_POLLS:-0} =~ ^[1-9][0-9]*$ ]]; then
+    mv "$HYPRCTL_MONITORS" "$HYPRCTL_MONITORS.pending"
+    cp "$before_state" "$HYPRCTL_MONITORS"
+    printf '%s\n' "$HYPRCTL_DEFER_APPLY_POLLS" >"$HYPRCTL_MONITORS.pending-polls"
+  fi
   rm -f "$before_state"
   exit 0
 fi

@@ -18,9 +18,10 @@ bash -n apply-layout.sh monitor-state-lib.sh monitor-snapshot-lib.sh profile-sto
   tests/profile-store.test.sh tests/profile-management.test.sh tests/release-package.test.sh \
   tests/auto-restore.test.sh tests/profile-preview.test.sh tests/undo-last.test.sh \
   tests/profile-transfer.test.sh tests/event-journal.test.sh tests/lid-vrr.test.sh \
-  tests/state-output.test.sh
+  tests/state-output.test.sh tests/keep-stability.test.sh
 
 bash tests/auto-restore.test.sh
+bash tests/keep-stability.test.sh
 node tests/studio-model.test.js
 node tests/next-release.test.js
 bash tests/apply-layout.test.sh

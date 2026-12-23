@@ -16,6 +16,7 @@ Item {
   required property color urgent
   required property string fontFamily
   property bool open: false
+  property string errorText: ""
 
   signal keepRequested(string profileChoice, string profileId)
   signal revertRequested()
@@ -109,6 +110,20 @@ Item {
           font.pixelSize: Style.font.bodySmall
           horizontalAlignment: Text.AlignHCenter
           wrapMode: Text.Wrap
+        }
+
+        Text {
+          width: parent.width
+          visible: root.errorText !== ""
+          text: root.errorText
+          color: root.urgent
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+          font.bold: true
+          horizontalAlignment: Text.AlignHCenter
+          wrapMode: Text.Wrap
+          Accessible.role: Accessible.AlertMessage
+          Accessible.name: text
         }
 
         Row {

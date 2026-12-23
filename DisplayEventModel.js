@@ -82,9 +82,18 @@ function autoRestorePermission(state) {
     || s.profileBusy || s.transitioning ? "block" : "allow"
 }
 
+// Busy states that end by themselves: retry on the next poll instead of
+// consuming the generation. Unsaved edits are not one of them.
+function autoRestoreDeferred(state) {
+  var s = state || {}
+  return !(s.dirty || s.dragging || s.editing || s.pending)
+    && !!(s.applying || s.profileBusy)
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     autoRestorePermission: autoRestorePermission,
+    autoRestoreDeferred: autoRestoreDeferred,
     QUIET_WINDOW_MS: QUIET_WINDOW_MS,
     MAX_WAIT_MS: MAX_WAIT_MS,
     initialState: initialState,

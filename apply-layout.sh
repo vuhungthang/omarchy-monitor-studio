@@ -368,6 +368,22 @@ wait_for_mirror_topology() {
   return 1
 }
 
+# Monitor rules take effect on a later render pass, so poll for the whole layout.
+wait_for_topology() {
+  local payload="$1" snapshot attempt
+  local attempts="${LAYOUT_SETTLE_ATTEMPTS:-40}"
+  [[ $attempts =~ ^[1-9][0-9]*$ && $attempts -le 100 ]] || attempts=40
+
+  for ((attempt = 0; attempt < attempts; attempt++)); do
+    if snapshot=$(monitor_snapshot 2>/dev/null) \
+        && topology_matches_snapshot "$payload" "$snapshot"; then
+      return 0
+    fi
+    (( attempt + 1 == attempts )) || sleep 0.05
+  done
+  return 1
+}
+
 apply_payload_settled() {
   local payload="$1"
   apply_payload "$payload" || return 1
@@ -491,7 +507,7 @@ persist_state() {
       }]), activeProfileId: $id}' <<<"$store")
   fi
 
-  profile_store_save "$store"
+  profile_store_save "$store" || return 1
   # The v1 backup has now been superseded by a confirmed v2 profile.
   rm -f "$layout_file"
 }
@@ -705,7 +721,7 @@ snapshot_payload() {
 # Observing a different connected set re-arms it, even when that set is unknown
 # or editing/busy prevents restoration. Skipped generations are not retried.
 auto_restore_layout() {
-  local expected="$1" permission="$2" lid="${3:-}"
+  local expected="$1" permission="$2" lid="${3:-}" rearm="${4:-}"
   local snapshot generation fence status store profile monitors previous id
   local names rules chosen filtered reason
   snapshot=$(monitor_snapshot) || return 2
@@ -713,7 +729,8 @@ auto_restore_layout() {
   [[ $generation == "$expected" ]] || return 0
   fence=$generation
   [[ -z $lid ]] || fence="$generation:$lid"
-  [[ ! -f $runtime_root/auto-generation || $(<"$runtime_root/auto-generation") != "$fence" ]] || return 0
+  # A config reload drops runtime monitor rules, so it re-arms the same generation.
+  [[ $rearm == rearm || ! -f $runtime_root/auto-generation || $(<"$runtime_root/auto-generation") != "$fence" ]] || return 0
   printf '%s\n' "$fence" >"$runtime_root/auto-generation"
   [[ $permission == allow ]] || return 0
   has_active_transaction && return 0
@@ -767,6 +784,14 @@ auto_restore_layout() {
   previous=$(enrich_vrr_from_active_profile "$previous" "$store") || return 2
   id="auto-$(date +%s%N)"
   preview_layout "$id" "$monitors" "$previous" "$(jq -c '.topology.workspaces // {}' <<<"$profile")" topology "$(jq -r '.topology.anchor // ""' <<<"$profile")" "" "" 0 "$generation" || return
+  if finish_auto_restore "$id" "$chosen"; then
+    event_journal_append restore auto-applied "Saved profile restored"
+    omarchy notification send -u normal -t 15000 "Display profile restored — Undo" \
+      "Click to go back to the previous arrangement." \
+      --exec bash "$script_path" restore-undo "$id" >/dev/null 2>&1 || true
+    return 0
+  fi
+  # The screens did not end up as saved: leave the 15-second preview running.
   event_journal_append restore auto-preview "Automatic profile restore previewed"
   # Installed omarchy-notification-send supports ONE persisted argv click
   # action, not action buttons. Use two explicit, independently actionable
@@ -777,6 +802,51 @@ auto_restore_layout() {
   omarchy notification send -u normal -t 15000 "Display profile restored — Open" \
     "Open Monitor Studio to review and Keep. The 15-second safety timer is still running." \
     --exec omarchy shell omarchy.monitor open >/dev/null 2>&1 || true
+}
+
+# Confirm an automatic restore of an exact, trusted profile without a countdown.
+# The saved profile is never rewritten here. Fails, leaving the preview and its
+# watchdog in place, unless the live screens match the saved layout.
+finish_auto_restore() {
+  local id="$1" chosen="$2" dir="$runtime_root/$1"
+  local proposed previous workspaces previous_workspaces anchor base_active confirmed
+  proposed=$(<"$dir/proposed.json")
+  previous=$(<"$dir/previous.json")
+  workspaces=$(<"$dir/workspaces.json")
+  previous_workspaces=$(<"$dir/previous-workspaces.json")
+  base_active=$(<"$dir/base-active-profile")
+  anchor=$(<"$dir/anchor.json")
+  wait_for_topology "$proposed" || return 1
+  claim_transaction "$dir" || return 1
+  if ! apply_workspace_payload "$workspaces" || ! profile_store_select "$chosen"; then
+    rmdir "$dir/claim" 2>/dev/null || true
+    return 1
+  fi
+  jq -cn --arg id "$id" --argjson proposed "$proposed" --argjson previous "$previous" \
+    --argjson previousWorkspaces "$previous_workspaces" --arg baseActive "$base_active" \
+    '{id: $id, proposed: $proposed, previous: $previous,
+      previousWorkspaces: $previousWorkspaces, baseActive: $baseActive}' \
+    >"$runtime_root/auto-applied.json"
+  confirmed=$(capture_workspace_payload 2>/dev/null || printf '{}')
+  write_undo_entry "$previous" "$previous_workspaces" \
+    "$proposed" "$confirmed" "$anchor" "$base_active" || true
+  cleanup_transaction "$dir"
+}
+
+# Undo from the notification of an already applied restore. Does nothing if a
+# newer restore, a pending preview or a later change has replaced it.
+undo_auto_restore() {
+  local record="$runtime_root/auto-applied.json" snapshot base_active
+  [[ -f $record && $(jq -r .id "$record") == "$1" ]] || return 0
+  has_active_transaction && return 0
+  snapshot=$(monitor_snapshot) || return 1
+  topology_matches_snapshot "$(jq -c .proposed "$record")" "$snapshot" || return 0
+  apply_payload_settled "$(jq -c .previous "$record")" || return 1
+  apply_workspace_payload "$(jq -c .previousWorkspaces "$record")" || true
+  base_active=$(jq -r .baseActive "$record")
+  [[ -z $base_active ]] || profile_store_select "$base_active" || true
+  rm -f "$record"
+  event_journal_append restore undone "Automatic profile restore undone"
 }
 
 # Explicitly preview a saved profile through the same 15-second transaction as
@@ -1131,6 +1201,10 @@ preview_layout() {
 keep_layout() {
   local transaction_dir="$runtime_root/$1"
   local profile_choice="${2:-auto}" source_profile_id="${3:-}"
+  if [[ ! -d $transaction_dir ]]; then
+    echo "Time ran out before Keep; the previous layout was restored" >&2
+    return 6
+  fi
   if [[ ! -f $transaction_dir/version ]]; then
     echo "Legacy display confirmation cannot be kept; it remains recoverable by reload" >&2
     return 6
@@ -1165,6 +1239,15 @@ keep_layout() {
       rmdir "$transaction_dir/claim" 2>/dev/null || true
       return 1
     fi
+    # Still the old layout after waiting means the change never took. Any other
+    # difference is a compositor adjustment, reconciled below.
+    # VRR is left out: hardware may refuse it while the layout itself applies.
+    if ! wait_for_topology "$(jq -c 'map(del(.vrr))' <<<"$proposed")" \
+        && topology_matches_snapshot "$(jq -c 'map(del(.vrr))' <<<"$previous")" "$(monitor_snapshot)"; then
+      echo "The screens did not switch to this layout; nothing was saved" >&2
+      rmdir "$transaction_dir/claim" 2>/dev/null || true
+      return 1
+    fi
   fi
   if ! apply_workspace_payload "$workspaces"; then
     rmdir "$transaction_dir/claim" 2>/dev/null || true
@@ -1195,6 +1278,7 @@ keep_layout() {
   confirmed_payload=$(jq -c .payload <<<"$confirmed")
   if ! persist_state "$confirmed_payload" "$workspaces" \
       "$profile_choice" "$source_profile_id" "$anchor" "$variant"; then
+    echo "Could not save the display profile; nothing was saved" >&2
     rmdir "$transaction_dir/claim" 2>/dev/null || true
     return 1
   fi
@@ -1453,14 +1537,18 @@ case "$command" in
     (( $# == 2 )) && [[ $2 =~ ^auto-[0-9]+$ ]] || exit 2
     # History survives notification expiry. A stale Undo must not touch a
     # later manual transaction or reload after this preview was kept/reverted.
-    [[ -f $runtime_root/$2/proposed.json ]] || exit 0
-    revert_layout "$2" "undone"
+    if [[ -f $runtime_root/$2/proposed.json ]]; then
+      revert_layout "$2" "undone"
+    else
+      ( flock -x 9; undo_auto_restore "$2" ) 9>"$runtime_root/restore.lock"
+    fi
     ;;
   auto-restore)
-    (( $# == 3 || $# == 4 )) || exit 2
+    (( $# >= 3 && $# <= 5 )) || exit 2
+    [[ -z ${5:-} || ${5:-} == rearm ]] || exit 2
     [[ $2 =~ ^[a-f0-9]{64}$ && $3 =~ ^(allow|block)$ ]] || exit 2
     [[ -z ${4:-} || ${4:-} =~ ^(open|closed|unknown)$ ]] || exit 2
-    ( flock -x 9; auto_restore_layout "$2" "$3" "${4:-}" ) 9>"$runtime_root/restore.lock"
+    ( flock -x 9; auto_restore_layout "$2" "$3" "${4:-}" "${5:-}" ) 9>"$runtime_root/restore.lock"
     ;;
   undo-last)
     (( $# >= 1 && $# <= 4 )) || exit 2
@@ -1593,7 +1681,7 @@ case "$command" in
     save_workspace_layout "$2" "$3" "${4:-}"
     ;;
   *)
-    echo "Usage: apply-layout.sh preview ID PROPOSED_JSON PREVIOUS_JSON WORKSPACES_JSON [SCOPE] [ANCHOR] [PRESET] [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] | keep ID [update-profile|fork-profile PROFILE_ID] | revert ID | revert-pending | cancel-stale ID | auto-restore GENERATION allow|block [LID_STATE] | restore-undo AUTO_ID | restore | pending | profiles | profile-preview ID [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] [CURRENT_WORKSPACES_JSON] | profile-action ACTION ID [VALUE] | save-workspaces MONITORS_JSON WORKSPACES_JSON [ANCHOR] | undo-last [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] [CURRENT_WORKSPACES_JSON] | undo-status | event TYPE CODE [DETAIL] | events | export-profile ID [true|false] | import-profiles JSON|- | import-profiles-clipboard | lid-rules | lid-rules-set OPEN_ID CLOSED_ID | lid-rules-disable | lid-state" >&2
+    echo "Usage: apply-layout.sh preview ID PROPOSED_JSON PREVIOUS_JSON WORKSPACES_JSON [SCOPE] [ANCHOR] [PRESET] [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] | keep ID [update-profile|fork-profile PROFILE_ID] | revert ID | revert-pending | cancel-stale ID | auto-restore GENERATION allow|block [LID_STATE] [rearm] | restore-undo AUTO_ID | restore | pending | profiles | profile-preview ID [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] [CURRENT_WORKSPACES_JSON] | profile-action ACTION ID [VALUE] | save-workspaces MONITORS_JSON WORKSPACES_JSON [ANCHOR] | undo-last [ORIGIN_SCREEN] [ORIGIN_WORKSPACE] [CURRENT_WORKSPACES_JSON] | undo-status | event TYPE CODE [DETAIL] | events | export-profile ID [true|false] | import-profiles JSON|- | import-profiles-clipboard | lid-rules | lid-rules-set OPEN_ID CLOSED_ID | lid-rules-disable | lid-state" >&2
     exit 2
     ;;
 esac

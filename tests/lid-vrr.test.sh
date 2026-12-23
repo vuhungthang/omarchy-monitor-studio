@@ -65,16 +65,19 @@ lid_view=$(run_layout lid-rules)
 jq -e '.lidState == "closed" and .rules.enabled == true' <<<"$lid_view" >/dev/null
 
 # A closed-lid event chooses the clamshell profile even though another profile
-# is active, and still goes through the ordinary preview transaction.
+# is active. An exact match applies directly and can be undone.
 : >"$test_root/hyprctl.log"
 run_layout auto-restore "$generation" allow closed
 grep -F -- 'eval hl.monitor({ output = "eDP-1", disabled = true })' "$test_root/hyprctl.log" >/dev/null
 pending=$(run_layout pending)
-jq -e '.scope == "topology" and (.id | startswith("auto-"))' <<<"$pending" >/dev/null
+test "$pending" = '{}'
+applied="$test_root/runtime/omarchy-monitor-studio/auto-applied.json"
+jq -e '.id | startswith("auto-")' "$applied" >/dev/null
+jq -e '.activeProfileId == "clamshell"' "$state_root/profiles.json" >/dev/null
 jq -e 'map(select(.name == "eDP-1"))[0].disabled == true' "$test_root/monitors.json" >/dev/null
 
 # The lid-specific generation fence applies a rule only once per lid state.
-run_layout revert "$(jq -r .id <<<"$pending")"
+run_layout restore-undo "$(jq -r .id "$applied")"
 eval_count=$(grep -c '^eval hl.monitor' "$test_root/hyprctl.log")
 run_layout auto-restore "$generation" allow closed
 test "$(grep -c '^eval hl.monitor' "$test_root/hyprctl.log")" -eq "$eval_count"

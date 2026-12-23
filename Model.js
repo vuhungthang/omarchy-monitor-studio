@@ -537,6 +537,33 @@ function moveDisplayInCanvas(items, name, canvasX, canvasY, scale, padding, canv
   })
 }
 
+// Exchange two tiles along the axis they are arranged on, keeping them touching.
+function swapDisplaySides(items, scale) {
+  if (!Array.isArray(items) || items.length !== 2) return Array.isArray(items) ? items.slice() : []
+  var factor = Math.max(0.0001, finiteNumber(scale, 1))
+  var dx = (items[1].logicalX + items[1].logicalWidth / 2) - (items[0].logicalX + items[0].logicalWidth / 2)
+  var dy = (items[1].logicalY + items[1].logicalHeight / 2) - (items[0].logicalY + items[0].logicalHeight / 2)
+  var horizontal = Math.abs(dx) >= Math.abs(dy)
+  var key = horizontal ? "logicalX" : "logicalY"
+  var size = horizontal ? "logicalWidth" : "logicalHeight"
+  var canvasKey = horizontal ? "x" : "y"
+  var firstIndex = items[0][key] <= items[1][key] ? 0 : 1
+  var first = items[firstIndex]
+  var second = items[1 - firstIndex]
+
+  function placed(item, position) {
+    var next = Object.assign({}, item)
+    next[key] = position
+    next[canvasKey] = item[canvasKey] + (position - item[key]) * factor
+    return next
+  }
+
+  var result = []
+  result[1 - firstIndex] = placed(second, first[key])
+  result[firstIndex] = placed(first, first[key] + second[size])
+  return result
+}
+
 function buildDisplayLayoutPayload(displays, previewItems, stagedSettings) {
   var normalized = normalizeDisplayLayout(previewItems)
   var byName = {}
@@ -969,6 +996,7 @@ function displayEventLabel(event) {
 
 if (typeof module !== "undefined") {
   module.exports = {
+    swapDisplaySides: swapDisplaySides,
     clampBrightness: clampBrightness,
     normalizeScale: normalizeScale,
     cleanScale: cleanScale,

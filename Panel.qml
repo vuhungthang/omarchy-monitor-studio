@@ -66,6 +66,24 @@ Panel {
   property double scanEventAt: 0
   property string scanRestorePermission: "block"
   property bool autoRestoreOwnsBusy: false
+  property bool advancedOpen: false
+  // Anything that opens a settings group also has to reveal its container.
+  onExpandedSettingsSectionChanged: if (expandedSettingsSection !== "") advancedOpen = true
+
+  function toggleAdvanced() {
+    advancedOpen = !advancedOpen
+    if (!advancedOpen) expandedSettingsSection = ""
+    focusSection = "advanced"
+    selectedIndex = -1
+  }
+
+  function swapSides() {
+    if (layoutConfirmationPending || layoutApplying || layoutPreview.length !== 2) return
+    arrangementDirty = true
+    layoutError = ""
+    layoutPreview = Model.swapDisplaySides(layoutPreview, layoutScale)
+  }
+  property bool restoreRearm: false
   property bool burstRestoreBlocked: false
   property string observedRestoreGeneration: ""
   property var healthSnapshot: ({})
@@ -351,11 +369,13 @@ Panel {
 
   readonly property var visibleSections: {
     var list = []
-    if (brightnessAvailable) list.push("brightness")
-    list.push("textsize")
     if (root.profilePickerOpen) list.push("profilePicker")
     if (displays.length > 1) list.push("presets")
     if (enabledDisplayCount > 1) list.push("arrangement")
+    if (brightnessAvailable) list.push("brightness")
+    list.push("advanced")
+    if (!root.advancedOpen) return list
+    list.push("textsize")
     if (expandedSettingsSection === "workspaces" && selectedDisplay)
       list.push("workspaces")
     if (expandedSettingsSection === "display") {
@@ -376,7 +396,7 @@ Panel {
     if (section === "brightness") return 0  // only the slider sentinel at -1
     if (section === "textsize") return 0    // slider sentinel at -1, like brightness
     if (section === "profilePicker") return pickerProfiles.length
-    if (section === "arrangement") return layoutPreview.length + 2
+    if (section === "arrangement") return layoutPreview.length + 3
     if (section === "workspaces") return workspaceNumbers.length
     if (section === "resolution") return 0
     if (section === "rotation") return 0
@@ -394,13 +414,13 @@ Panel {
     return section === "brightness" || section === "textsize"
       || section === "workspaces" || section === "resolution" || section === "scale"
       || section === "rotation" || section === "refreshRate" || section === "vrr"
-      || section === "displayActions" || section === "presets"
+      || section === "displayActions" || section === "presets" || section === "advanced"
   }
 
   function sectionFirstIndex(section) {
     if (section === "brightness" || section === "textsize"
         || section === "resolution" || section === "rotation"
-        || section === "refreshRate" || section === "vrr") return -1
+        || section === "refreshRate" || section === "vrr" || section === "advanced") return -1
     return 0
   }
 
@@ -462,10 +482,16 @@ Panel {
         if (!layoutConfirmationPending && !layoutApplying)
           arrangementEditing = !arrangementEditing
       } else if (selectedIndex === layoutPreview.length) {
-        secondaryLayoutAction()
+        swapSides()
       } else if (selectedIndex === layoutPreview.length + 1) {
+        secondaryLayoutAction()
+      } else if (selectedIndex === layoutPreview.length + 2) {
         primaryLayoutAction()
       }
+      return
+    }
+    if (focusSection === "advanced") {
+      toggleAdvanced()
       return
     }
     if (focusSection === "resolution") {
@@ -503,7 +529,7 @@ Panel {
       return
     }
     if (focusSection === "presets") {
-      applyTopologyPreset(["internal", "extend", "external", "duplicate"][selectedIndex])
+      applyTopologyPreset(["extend", "duplicate", "external", "internal"][selectedIndex])
       return
     }
     if (focusSection === "monitors" && selectedIndex >= 0 && selectedIndex < displays.length) {
@@ -526,7 +552,8 @@ Panel {
       // brightness/text size use the -1 sentinel; scale clamps into the presets.
       if (focusSection === "brightness" || focusSection === "textsize"
           || focusSection === "resolution" || focusSection === "rotation"
-          || focusSection === "refreshRate" || focusSection === "vrr") selectedIndex = -1
+          || focusSection === "refreshRate" || focusSection === "vrr"
+          || focusSection === "advanced") selectedIndex = -1
       else if (selectedIndex < 0 || selectedIndex >= count) selectedIndex = 0
       return
     }
@@ -696,20 +723,28 @@ Panel {
     if (root.ownsDisplayIpc && !restoreLayoutProc.running
         && (root.observedRestoreGeneration !== snapshot.hardwareGeneration
             || root.pendingLidRestore)) {
-      root.observedRestoreGeneration = snapshot.hardwareGeneration
-      var permission = DisplayEvents.autoRestorePermission({
+      var restoreState = {
         dirty: root.layoutDirty || SessionGuard.anyBlocked() || root.burstRestoreBlocked || root.scanRestorePermission === "block",
         dragging: root.layoutDragging, editing: root.arrangementEditing || root.expandedLayoutOpen,
         applying: root.layoutApplying, pending: root.layoutConfirmationPending,
         profileBusy: root.profileActionBusy
-      })
+      }
+      if (DisplayEvents.autoRestoreDeferred(restoreState)) {
+        root.burstRestoreBlocked = false
+        return
+      }
+      root.observedRestoreGeneration = snapshot.hardwareGeneration
+      var permission = DisplayEvents.autoRestorePermission(restoreState)
       var lidState = root.pendingLidRestore
         ? String(root.lidRuleInfo.lidState || "") : ""
       root.pendingLidRestore = false
       var restoreCommand = ["bash", root.pluginScript("apply-layout.sh"),
         "auto-restore", snapshot.hardwareGeneration, permission]
-      if (lidState !== "")
+      if (root.restoreRearm)
+        restoreCommand.push(lidState, "rearm")
+      else if (lidState !== "")
         restoreCommand.push(lidState)
+      root.restoreRearm = false
       restoreLayoutProc.command = restoreCommand
       root.autoRestoreOwnsBusy = permission === "allow"
       if (root.autoRestoreOwnsBusy) root.layoutApplying = true
@@ -1535,13 +1570,8 @@ Panel {
       arrangementEditing = false
       layoutError = ""
       refresh()
-      if (brightnessAvailable) {
-        focusSection = "brightness"
-        selectedIndex = -1
-      } else {
-        focusSection = "textsize"
-        selectedIndex = -1
-      }
+      focusSection = visibleSections[0]
+      selectedIndex = sectionFirstIndex(focusSection)
       cursorActive = false
     } else {
       root.expandedLayoutOpen = false
@@ -1566,6 +1596,18 @@ Panel {
   Connections {
     target: Quickshell
     function onScreensChanged() { root.noteDisplayHardwareEvent() }
+  }
+
+  // A config reload drops the runtime monitor rules without changing the
+  // connected set, so ask for the saved profile again.
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      if (!root.ownsDisplayIpc || event.name !== "configreloaded") return
+      root.restoreRearm = true
+      root.observedRestoreGeneration = ""
+      root.noteDisplayHardwareEvent()
+    }
   }
 
   Timer {
@@ -2058,7 +2100,10 @@ Panel {
         if (!root.cursorActive) { root.cursorActive = true; return }
         if (dy !== 0) root.moveCursor(dy)
         else if (dx !== 0) {
-          if (root.focusSection === "brightness") root.adjustBrightness(dx * 5)
+          if (root.focusSection === "arrangement" && root.selectedIndex >= root.layoutPreview.length)
+            root.selectedIndex = Math.max(root.layoutPreview.length,
+              Math.min(root.layoutPreview.length + 2, root.selectedIndex + dx))
+          else if (root.focusSection === "brightness") root.adjustBrightness(dx * 5)
           else if (root.focusSection === "textsize") root.adjustTextSize(dx)
           else if (root.focusSection === "scale" || root.focusSection === "workspaces"
                    || root.focusSection === "displayActions"
@@ -2146,151 +2191,6 @@ Panel {
                 font.letterSpacing: 1.2
                 elide: Text.ElideRight
                 width: parent.width
-              }
-            }
-          }
-
-          // ---------- Brightness ----------
-          PanelSeparator {
-            visible: root.brightnessAvailable
-            foreground: root.bar.foreground
-          }
-
-          Column {
-            visible: root.brightnessAvailable
-            width: parent.width
-            spacing: Style.space(6)
-
-            Item {
-              width: parent.width
-              implicitHeight: Math.max(brightnessHeader.implicitHeight, brightnessPercent.implicitHeight)
-
-              PanelSectionHeader {
-                id: brightnessHeader
-                text: "BRIGHTNESS"
-                foreground: root.bar.foreground
-                fontFamily: root.bar.fontFamily
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-              }
-
-              Text {
-                id: brightnessPercent
-                text: Math.round(brightnessSlider.dragging ? brightnessSlider.liveValue : root.brightnessPercent) + "%"
-                color: Qt.darker(root.bar.foreground, 1.4)
-                font.family: root.bar.fontFamily
-                font.pixelSize: Style.font.caption
-                font.bold: true
-                anchors.right: parent.right
-                anchors.rightMargin: Style.space(6)
-                anchors.verticalCenter: parent.verticalCenter
-              }
-            }
-
-            CursorSurface {
-              id: brightnessRow
-              width: parent.width
-              height: brightnessSlider.implicitHeight + Style.spacing.controlGap
-              hasCursor: root.cursorActive && root.focusSection === "brightness" && root.selectedIndex === -1
-              onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(brightnessRow)
-              foreground: root.bar.foreground
-              outline: true
-
-              PanelSlider {
-                id: brightnessSlider
-                bar: root.bar
-                anchors.fill: parent
-                anchors.leftMargin: Style.space(6)
-                anchors.rightMargin: Style.space(6)
-                minimum: 1
-                maximum: 100
-                step: 1
-                value: root.brightnessPercent
-                integer: true
-                onMoved: function(v) { root.previewBrightness(v) }
-                onReleased: function(v) {
-                  brightnessDebounce.stop()
-                  root.setBrightness(v)
-                }
-              }
-
-              HoverHandler {
-                onHoveredChanged: if (hovered && !root.reflowingText) {
-                  root.cursorActive = true
-                  root.focusSection = "brightness"
-                  root.selectedIndex = -1
-                }
-              }
-            }
-          }
-
-          // ---------- Text size ----------
-          PanelSeparator {
-            foreground: root.bar.foreground
-          }
-
-          Column {
-            width: parent.width
-            spacing: Style.space(6)
-
-            Item {
-              width: parent.width
-              implicitHeight: Math.max(textSizeHeader.implicitHeight, textSizePx.implicitHeight)
-
-              PanelSectionHeader {
-                id: textSizeHeader
-                text: "TEXT SIZE"
-                foreground: root.bar.foreground
-                fontFamily: root.bar.fontFamily
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-              }
-
-              Text {
-                id: textSizePx
-                text: (textSizeSlider.dragging
-                       ? root.textSizeStops[Math.round(textSizeSlider.liveValue)]
-                       : root.displayedTextPx()) + "px"
-                color: Qt.darker(root.bar.foreground, 1.4)
-                font.family: root.bar.fontFamily
-                font.pixelSize: Style.font.caption
-                font.bold: true
-                anchors.right: parent.right
-                anchors.rightMargin: Style.space(6)
-                anchors.verticalCenter: parent.verticalCenter
-              }
-            }
-
-            CursorSurface {
-              id: textSizeRow
-              width: parent.width
-              height: textSizeSlider.implicitHeight + Style.spacing.controlGap
-              hasCursor: root.cursorActive && root.focusSection === "textsize" && root.selectedIndex === -1
-              onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(textSizeRow)
-              foreground: root.bar.foreground
-              outline: true
-
-              PanelSlider {
-                id: textSizeSlider
-                bar: root.bar
-                anchors.fill: parent
-                anchors.leftMargin: Style.space(6)
-                anchors.rightMargin: Style.space(6)
-                minimum: 0
-                maximum: root.textSizeStops.length - 1
-                step: 1
-                integer: true
-                tickCount: root.textSizeStops.length
-                value: root.currentTextIndex()
-                onReleased: function(v) { root.setTextSize(root.textSizeStops[Math.round(v)]) }
-              }
-
-              HoverHandler {
-                onHoveredChanged: if (hovered && !root.reflowingText) {
-                  root.cursorActive = true
-                  root.focusSection = "textsize"
-                  root.selectedIndex = -1
-                }
               }
             }
           }
@@ -2446,64 +2346,6 @@ Panel {
             }
           }
 
-          // ---------- New connected-set setup ----------
-          Column {
-            visible: root.setupSuggested
-            width: parent.width
-            spacing: Style.space(6)
-            PanelSectionHeader {
-              text: "NEW DISPLAY SETUP"
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-            }
-            Text {
-              width: parent.width
-              text: "No saved profile matches this connected set. Recommendations are previews, not automatic changes."
-              textFormat: Text.PlainText
-              color: root.bar.foreground
-              font.family: root.bar.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.Wrap
-            }
-            Text {
-              width: parent.width
-              text: root.recommendedExtend.valid ? root.recommendedExtend.summary : root.recommendedExtend.reason
-              textFormat: Text.PlainText
-              color: root.bar.foreground
-              font.family: root.bar.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.Wrap
-            }
-            Button {
-              width: parent.width
-              text: "Recommended Extend"
-              bordered: true
-              enabled: root.recommendedExtend.valid && !root.assistanceBusy
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-              onClicked: root.applyRecommendedSetup("extend")
-            }
-            Button {
-              width: parent.width
-              text: "Mirror"
-              tooltipText: root.recommendedMirror.valid ? root.recommendedMirror.summary : root.recommendedMirror.reason
-              bordered: true
-              enabled: root.recommendedMirror.valid && !root.assistanceBusy
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-              onClicked: root.applyRecommendedSetup("mirror")
-            }
-            Button {
-              width: parent.width
-              text: "Arrange manually"
-              bordered: true
-              enabled: !root.layoutApplying && !root.layoutConfirmationPending
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-              onClicked: root.arrangeNewSetManually()
-            }
-          }
-
           // ---------- Topology presets ----------
           PanelSeparator {
             visible: root.displays.length > 1
@@ -2558,7 +2400,7 @@ Panel {
                 text: root.layoutConfirmationPending ? "CONFIRM DISPLAY SETTINGS"
                   : (root.layoutApplying ? "APPLYING PREVIEW…"
                      : (root.arrangementEditing ? "ARROWS MOVE · ENTER DROPS"
-                        : (root.layoutDirty ? "CHANGES READY · CLICK APPLY" : "DRAG TO ADJUST")))
+                        : (root.layoutDirty ? "CHANGES READY · PREVIEW" : "DRAG TO ADJUST")))
                 color: Qt.darker(root.bar.foreground, 1.4)
                 font.family: root.bar.fontFamily
                 font.pixelSize: Style.font.caption
@@ -2571,7 +2413,7 @@ Panel {
             BorderSurface {
               id: arrangementCanvas
               width: parent.width
-              height: Style.space(170)
+              height: Style.space(210)
               clip: true
               radius: Style.cornerRadius
               color: Style.normalFillFor(root.bar.foreground)
@@ -2706,7 +2548,28 @@ Panel {
               width: parent.width
               spacing: Style.spacing.xs
 
-              readonly property real cellWidth: (width - spacing) / 2
+              readonly property bool canSwap: root.layoutPreview.length === 2
+              readonly property real cellWidth: (width - spacing * (canSwap ? 2 : 1)) / (canSwap ? 3 : 2)
+
+              Button {
+                visible: parent.canSwap
+                width: parent.cellWidth
+                text: "Swap sides"
+                enabled: !root.layoutApplying && !root.layoutConfirmationPending
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                fontSize: Style.font.caption
+                bordered: true
+                hasCursor: root.cursorActive && root.focusSection === "arrangement"
+                           && root.selectedIndex === root.layoutPreview.length
+                onClicked: root.swapSides()
+                onHovered: function(isHovered) {
+                  if (!isHovered) return
+                  root.cursorActive = true
+                  root.focusSection = "arrangement"
+                  root.selectedIndex = root.layoutPreview.length
+                }
+              }
 
               Button {
                 width: parent.cellWidth
@@ -2719,13 +2582,13 @@ Panel {
                 fontSize: Style.font.caption
                 bordered: true
                 hasCursor: root.cursorActive && root.focusSection === "arrangement"
-                           && root.selectedIndex === root.layoutPreview.length
+                           && root.selectedIndex === root.layoutPreview.length + 1
                 onClicked: root.secondaryLayoutAction()
                 onHovered: function(isHovered) {
                   if (!isHovered) return
                   root.cursorActive = true
                   root.focusSection = "arrangement"
-                  root.selectedIndex = root.layoutPreview.length
+                  root.selectedIndex = root.layoutPreview.length + 1
                 }
               }
 
@@ -2738,220 +2601,166 @@ Panel {
                        : root.displayConfirmationPolicy.kind === "identify-first"
                          ? "Identify first"
                          : "Keep (" + root.layoutConfirmationSeconds + ")")
-                  : (root.layoutApplying ? "Applying…" : "Apply")
+                  : (root.layoutApplying ? "Applying…" : "Preview layout")
                 enabled: !root.layoutApplying && (root.layoutConfirmationPending || root.layoutDirty)
                 foreground: root.bar.foreground
                 fontFamily: root.bar.fontFamily
                 fontSize: Style.font.caption
                 bordered: true
                 hasCursor: root.cursorActive && root.focusSection === "arrangement"
-                           && root.selectedIndex === root.layoutPreview.length + 1
+                           && root.selectedIndex === root.layoutPreview.length + 2
                 onClicked: root.primaryLayoutAction()
                 onHovered: function(isHovered) {
                   if (!isHovered) return
                   root.cursorActive = true
                   root.focusSection = "arrangement"
-                  root.selectedIndex = root.layoutPreview.length + 1
+                  root.selectedIndex = root.layoutPreview.length + 2
                 }
               }
             }
           }
 
-          // ---------- Display Health: read-only until Preview ----------
-          PanelSeparator {
-            visible: root.displays.length > 0
-            foreground: root.bar.foreground
-          }
-
-          ExpandableSection {
+          // ---------- New connected-set setup ----------
+          Column {
+            visible: root.setupSuggested
             width: parent.width
-            title: "DISPLAY HEALTH"
-            summary: root.displayHealth.issues.length ? "REVIEW" : "SNAPSHOT OK"
-            foreground: root.bar.foreground
-            fontFamily: root.bar.fontFamily
-            expanded: root.healthOpen
-            onToggleRequested: root.healthOpen = !root.healthOpen
+            spacing: Style.space(6)
+            PanelSectionHeader {
+              text: "NEW DISPLAY SETUP"
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+            }
             Text {
               width: parent.width
-              text: root.displayHealth.summary
+              text: "No saved profile matches this connected set. Recommendations are previews, not automatic changes."
               textFormat: Text.PlainText
               color: root.bar.foreground
               font.family: root.bar.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.Wrap
             }
-            Button {
-              width: parent.width
-              text: "Refresh diagnostics"
-              bordered: true
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-              onClicked: root.refresh("manual")
-            }
-            Button {
-              width: parent.width
-              text: "Copy sanitized report"
-              bordered: true
-              enabled: !healthCopyProc.running
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-              onClicked: root.copyHealthReport()
-            }
             Text {
               width: parent.width
-              text: root.healthCopyStatus || "Copy excludes display names, identities, profile names and paths. Review before sharing."
+              text: root.recommendedExtend.valid ? root.recommendedExtend.summary : root.recommendedExtend.reason
               textFormat: Text.PlainText
               color: root.bar.foreground
               font.family: root.bar.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.Wrap
             }
-
-            PanelSectionHeader {
-              width: parent.width
-              text: "RECENT EVENTS"
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-            }
-
-            Text {
-              width: parent.width
-              visible: root.recentEvents.length === 0
-              text: "No settled display events yet. Routine polling is not recorded."
-              textFormat: Text.PlainText
-              color: Qt.darker(root.bar.foreground, 1.35)
-              font.family: root.bar.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.Wrap
-            }
-
-            Repeater {
-              model: root.recentEvents
-
-              Text {
-                required property var modelData
-                width: parent.width
-                text: Model.displayEventLabel(modelData)
-                textFormat: Text.PlainText
-                color: Qt.darker(root.bar.foreground, 1.25)
-                font.family: root.bar.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.Wrap
-              }
-            }
-
-            PanelSeparator {
-              width: parent.width
-              foreground: root.bar.foreground
-            }
-
-            PanelSectionHeader {
-              width: parent.width
-              text: "LID-AWARE DOCK PROFILES"
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-            }
-
-            Text {
-              width: parent.width
-              text: "Optional: choose one saved profile for lid open and another for lid closed on this connected set. Lid state: "
-                + String(root.lidRuleInfo.lidState || "unknown")
-                + (root.lidRuleInfo.rules && root.lidRuleInfo.rules.enabled
-                   ? " · rule enabled" : " · rule off")
-              textFormat: Text.PlainText
-              color: root.bar.foreground
-              font.family: root.bar.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.Wrap
-            }
-
-            PanelSectionHeader {
-              width: parent.width
-              text: "LID OPEN"
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-            }
-
-            Dropdown {
-              id: lidOpenDropdown
-              width: parent.width
-              showLabel: false
-              options: root.lidProfileOptions
-              value: root.lidOpenSelection
-              enabled: !root.lidRulesBusy && root.profiles.length > 0
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-              onChanged: function(value) { root.lidOpenSelection = String(value) }
-            }
-
-            PanelSectionHeader {
-              width: parent.width
-              text: "LID CLOSED (EXTERNAL OUTPUT REQUIRED)"
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-            }
-
-            Dropdown {
-              id: lidClosedDropdown
-              width: parent.width
-              showLabel: false
-              options: root.lidProfileOptions
-              value: root.lidClosedSelection
-              enabled: !root.lidRulesBusy && root.profiles.length > 0
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-              onChanged: function(value) { root.lidClosedSelection = String(value) }
-            }
-
             Row {
               width: parent.width
               spacing: Style.spacing.xs
-              readonly property real cellWidth: (width - spacing) / 2
 
               Button {
-                width: parent.cellWidth
-                text: root.lidRulesBusy ? "Saving…" : "Enable lid rule"
+                width: (parent.width - parent.spacing * 2) / 3
+                fontSize: Style.font.caption
+                horizontalPadding: Style.space(4)
+                text: "Recommended Extend"
+                tooltipText: "Recommended Extend"
                 bordered: true
-                enabled: !root.lidRulesBusy
-                  && root.lidOpenSelection !== ""
-                  && root.lidClosedSelection !== ""
+                enabled: root.recommendedExtend.valid && !root.assistanceBusy
                 foreground: root.bar.foreground
                 fontFamily: root.bar.fontFamily
+                onClicked: root.applyRecommendedSetup("extend")
+              }
+              Button {
+                width: (parent.width - parent.spacing * 2) / 3
                 fontSize: Style.font.caption
-                onClicked: root.setLidRule(root.lidOpenSelection,
-                                           root.lidClosedSelection)
+                horizontalPadding: Style.space(4)
+                text: "Mirror"
+                tooltipText: root.recommendedMirror.valid ? root.recommendedMirror.summary : root.recommendedMirror.reason
+                bordered: true
+                enabled: root.recommendedMirror.valid && !root.assistanceBusy
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                onClicked: root.applyRecommendedSetup("mirror")
+              }
+              Button {
+                width: (parent.width - parent.spacing * 2) / 3
+                fontSize: Style.font.caption
+                horizontalPadding: Style.space(4)
+                text: "Arrange manually"
+                bordered: true
+                enabled: !root.layoutApplying && !root.layoutConfirmationPending
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                onClicked: root.arrangeNewSetManually()
+              }
+            }
+          }
+
+          // ---------- Brightness ----------
+          PanelSeparator {
+            visible: root.brightnessAvailable
+            foreground: root.bar.foreground
+          }
+
+          Column {
+            visible: root.brightnessAvailable
+            width: parent.width
+            spacing: Style.space(6)
+
+            Item {
+              width: parent.width
+              implicitHeight: Math.max(brightnessHeader.implicitHeight, brightnessPercent.implicitHeight)
+
+              PanelSectionHeader {
+                id: brightnessHeader
+                text: "BRIGHTNESS"
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
               }
 
-              Button {
-                width: parent.cellWidth
-                text: "Disable"
-                bordered: true
-                enabled: !root.lidRulesBusy && root.lidRuleInfo.rules
-                  && root.lidRuleInfo.rules.enabled === true
-                foreground: root.bar.foreground
-                fontFamily: root.bar.fontFamily
-                fontSize: Style.font.caption
-                onClicked: root.disableLidRule()
+              Text {
+                id: brightnessPercent
+                text: Math.round(brightnessSlider.dragging ? brightnessSlider.liveValue : root.brightnessPercent) + "%"
+                color: Qt.darker(root.bar.foreground, 1.4)
+                font.family: root.bar.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                anchors.right: parent.right
+                anchors.rightMargin: Style.space(6)
+                anchors.verticalCenter: parent.verticalCenter
               }
             }
 
-            Text {
+            CursorSurface {
+              id: brightnessRow
               width: parent.width
-              text: "Repair enables every display side by side at advertised modes, clears mirroring and remaps unavailable workspace targets. Keep within 15 seconds or it rolls back. Identity and cable problems need manual review."
-              textFormat: Text.PlainText
-              color: root.bar.foreground
-              font.family: root.bar.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.Wrap
-            }
-            Button {
-              width: parent.width
-              text: "Preview safe repair"
-              bordered: true
-              enabled: root.displayHealth.repairable && !root.assistanceBusy
+              height: brightnessSlider.implicitHeight + Style.spacing.controlGap
+              hasCursor: root.cursorActive && root.focusSection === "brightness" && root.selectedIndex === -1
+              onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(brightnessRow)
               foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-              onClicked: root.applyRecommendedSetup("extend")
+              outline: true
+
+              PanelSlider {
+                id: brightnessSlider
+                bar: root.bar
+                anchors.fill: parent
+                anchors.leftMargin: Style.space(6)
+                anchors.rightMargin: Style.space(6)
+                minimum: 1
+                maximum: 100
+                step: 1
+                value: root.brightnessPercent
+                integer: true
+                onMoved: function(v) { root.previewBrightness(v) }
+                onReleased: function(v) {
+                  brightnessDebounce.stop()
+                  root.setBrightness(v)
+                }
+              }
+
+              HoverHandler {
+                onHoveredChanged: if (hovered && !root.reflowingText) {
+                  root.cursorActive = true
+                  root.focusSection = "brightness"
+                  root.selectedIndex = -1
+                }
+              }
             }
           }
 
@@ -2992,338 +2801,621 @@ Panel {
             onIncludeIdentityChanged: root.setIncludeIdentityExport(includeIdentity)
           }
 
-          // ---------- Workspaces ----------
-          PanelSeparator {
-            visible: root.selectedDisplay
-            foreground: root.bar.foreground
-          }
+          // ---------- Advanced settings ----------
+          PanelSeparator { foreground: root.bar.foreground }
 
           ExpandableSection {
-            id: workspacesSection
             width: parent.width
-            visible: root.selectedDisplay
-            title: "WORKSPACES"
-            summary: root.workspaceDirty ? "CHANGES READY" : ""
+            title: "ADVANCED SETTINGS"
             foreground: root.bar.foreground
             fontFamily: root.bar.fontFamily
-            expanded: root.expandedSettingsSection === "workspaces"
-            onToggleRequested: root.toggleSettingsSection("workspaces")
+            contentSpacing: Style.space(14)
+            expanded: root.advancedOpen
+            hasCursor: root.cursorActive && root.focusSection === "advanced"
+            onToggleRequested: root.toggleAdvanced()
 
-            Text {
-              width: parent.width
-              text: root.workspaceDirty
-                ? "Workspace changes are ready — click Apply."
-                : "Choose the workspace numbers that belong to this display."
-              color: Qt.darker(root.bar.foreground, 1.35)
-              font.family: root.bar.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.Wrap
+            // ---------- Text size ----------
+            PanelSeparator {
+              foreground: root.bar.foreground
             }
 
-            Grid {
-              id: workspaceGrid
+            Column {
               width: parent.width
-              columns: 5
-              spacing: Style.spacing.xs
+              spacing: Style.space(6)
 
-              readonly property real cellWidth: (width - spacing * (columns - 1)) / columns
+              Item {
+                width: parent.width
+                implicitHeight: Math.max(textSizeHeader.implicitHeight, textSizePx.implicitHeight)
 
-              Repeater {
-                model: root.workspaceNumbers
-
-                Button {
-                  required property int modelData
-                  required property int index
-
-                  width: workspaceGrid.cellWidth
-                  text: modelData === 10 ? "0" : String(modelData)
-                  tooltipText: "Toggle workspace "
-                    + (modelData === 10 ? "10 (0 key)" : modelData)
-                    + " for the selected display"
-                  selected: root.workspaceOwner(modelData) === root.selectedMonitorName
-                  hasCursor: root.cursorActive && root.focusSection === "workspaces"
-                    && root.selectedIndex === index
-                  enabled: !root.layoutApplying && !root.layoutConfirmationPending
+                PanelSectionHeader {
+                  id: textSizeHeader
+                  text: "TEXT SIZE"
                   foreground: root.bar.foreground
                   fontFamily: root.bar.fontFamily
-                  fontSize: Style.font.caption
-                  horizontalPadding: Style.space(4)
-                  verticalPadding: Style.space(6)
-                  bordered: true
-                  onClicked: root.toggleWorkspaceForSelected(modelData)
-                  onHovered: function(isHovered) {
-                    if (!isHovered || root.reflowingText) return
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+
+                Text {
+                  id: textSizePx
+                  text: (textSizeSlider.dragging
+                         ? root.textSizeStops[Math.round(textSizeSlider.liveValue)]
+                         : root.displayedTextPx()) + "px"
+                  color: Qt.darker(root.bar.foreground, 1.4)
+                  font.family: root.bar.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(6)
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+              }
+
+              CursorSurface {
+                id: textSizeRow
+                width: parent.width
+                height: textSizeSlider.implicitHeight + Style.spacing.controlGap
+                hasCursor: root.cursorActive && root.focusSection === "textsize" && root.selectedIndex === -1
+                onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(textSizeRow)
+                foreground: root.bar.foreground
+                outline: true
+
+                PanelSlider {
+                  id: textSizeSlider
+                  bar: root.bar
+                  anchors.fill: parent
+                  anchors.leftMargin: Style.space(6)
+                  anchors.rightMargin: Style.space(6)
+                  minimum: 0
+                  maximum: root.textSizeStops.length - 1
+                  step: 1
+                  integer: true
+                  tickCount: root.textSizeStops.length
+                  value: root.currentTextIndex()
+                  onReleased: function(v) { root.setTextSize(root.textSizeStops[Math.round(v)]) }
+                }
+
+                HoverHandler {
+                  onHoveredChanged: if (hovered && !root.reflowingText) {
                     root.cursorActive = true
-                    root.focusSection = "workspaces"
-                    root.selectedIndex = index
+                    root.focusSection = "textsize"
+                    root.selectedIndex = -1
                   }
                 }
               }
             }
-          }
 
-          // ---------- Display settings ----------
-          PanelSeparator {
-            visible: root.selectedDisplay
-            foreground: root.bar.foreground
-          }
+            // ---------- Workspaces ----------
+            PanelSeparator {
+              visible: root.selectedDisplay
+              foreground: root.bar.foreground
+            }
 
-          ExpandableSection {
-            id: displaySettingsSection
-            width: parent.width
-            visible: root.selectedDisplay
-            title: "DISPLAY SETTINGS"
-            summary: root.selectedDisplay
-              ? (root.selectedDisplay.mirrorOf && root.selectedDisplay.mirrorOf !== "none"
-                 ? "MIRRORING " + root.selectedDisplay.mirrorOf
-                 : root.selectedDisplay.name)
-              : ""
-            foreground: root.bar.foreground
-            fontFamily: root.bar.fontFamily
-            expanded: root.expandedSettingsSection === "display"
-            onToggleRequested: root.toggleSettingsSection("display")
-
-            BorderSurface {
-              visible: root.selectedDisplay && !!root.selectedDisplay.mirrorOf && root.selectedDisplay.mirrorOf !== "none"
+            ExpandableSection {
+              id: workspacesSection
               width: parent.width
-              implicitHeight: mirrorInfoText.implicitHeight + Style.spacing.controlPaddingY * 2
-              color: Style.selectedFillFor(root.bar.foreground, Commons.Color.accent)
-              borderSpec: Border.controlSpec("selected", root.bar.foreground, Commons.Color.accent)
-              radius: Style.cornerRadius
+              visible: root.selectedDisplay
+              title: "WORKSPACES"
+              summary: root.workspaceDirty ? "CHANGES READY" : ""
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              expanded: root.expandedSettingsSection === "workspaces"
+              onToggleRequested: root.toggleSettingsSection("workspaces")
 
               Text {
-                id: mirrorInfoText
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.leftMargin: Style.spacing.controlPaddingX
-                anchors.rightMargin: Style.spacing.controlPaddingX
-                text: "󰍺 Mirroring " + (root.selectedDisplay ? root.selectedDisplay.mirrorOf : "") + " (shared framebuffer)"
+                width: parent.width
+                text: root.workspaceDirty
+                  ? "Workspace changes are ready — use Preview layout."
+                  : "Choose the workspace numbers that belong to this display."
+                color: Qt.darker(root.bar.foreground, 1.35)
+                font.family: root.bar.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Grid {
+                id: workspaceGrid
+                width: parent.width
+                columns: 5
+                spacing: Style.spacing.xs
+
+                readonly property real cellWidth: (width - spacing * (columns - 1)) / columns
+
+                Repeater {
+                  model: root.workspaceNumbers
+
+                  Button {
+                    required property int modelData
+                    required property int index
+
+                    width: workspaceGrid.cellWidth
+                    text: modelData === 10 ? "0" : String(modelData)
+                    tooltipText: "Toggle workspace "
+                      + (modelData === 10 ? "10 (0 key)" : modelData)
+                      + " for the selected display"
+                    selected: root.workspaceOwner(modelData) === root.selectedMonitorName
+                    hasCursor: root.cursorActive && root.focusSection === "workspaces"
+                      && root.selectedIndex === index
+                    enabled: !root.layoutApplying && !root.layoutConfirmationPending
+                    foreground: root.bar.foreground
+                    fontFamily: root.bar.fontFamily
+                    fontSize: Style.font.caption
+                    horizontalPadding: Style.space(4)
+                    verticalPadding: Style.space(6)
+                    bordered: true
+                    onClicked: root.toggleWorkspaceForSelected(modelData)
+                    onHovered: function(isHovered) {
+                      if (!isHovered || root.reflowingText) return
+                      root.cursorActive = true
+                      root.focusSection = "workspaces"
+                      root.selectedIndex = index
+                    }
+                  }
+                }
+              }
+            }
+
+            // ---------- Display settings ----------
+            PanelSeparator {
+              visible: root.selectedDisplay
+              foreground: root.bar.foreground
+            }
+
+            ExpandableSection {
+              id: displaySettingsSection
+              width: parent.width
+              visible: root.selectedDisplay
+              title: "DISPLAY SETTINGS"
+              summary: root.selectedDisplay
+                ? (root.selectedDisplay.mirrorOf && root.selectedDisplay.mirrorOf !== "none"
+                   ? "MIRRORING " + root.selectedDisplay.mirrorOf
+                   : root.selectedDisplay.name)
+                : ""
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              expanded: root.expandedSettingsSection === "display"
+              onToggleRequested: root.toggleSettingsSection("display")
+
+              BorderSurface {
+                visible: root.selectedDisplay && !!root.selectedDisplay.mirrorOf && root.selectedDisplay.mirrorOf !== "none"
+                width: parent.width
+                implicitHeight: mirrorInfoText.implicitHeight + Style.spacing.controlPaddingY * 2
+                color: Style.selectedFillFor(root.bar.foreground, Commons.Color.accent)
+                borderSpec: Border.controlSpec("selected", root.bar.foreground, Commons.Color.accent)
+                radius: Style.cornerRadius
+
+                Text {
+                  id: mirrorInfoText
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  anchors.leftMargin: Style.spacing.controlPaddingX
+                  anchors.rightMargin: Style.spacing.controlPaddingX
+                  text: "󰍺 Mirroring " + (root.selectedDisplay ? root.selectedDisplay.mirrorOf : "") + " (shared framebuffer)"
+                  textFormat: Text.PlainText
+                  color: root.bar.foreground
+                  font.family: root.bar.fontFamily
+                  font.pixelSize: Style.font.caption
+                  horizontalAlignment: Text.AlignHCenter
+                  wrapMode: Text.Wrap
+                }
+              }
+
+              PanelSectionHeader {
+                width: parent.width
+                text: "RESOLUTION"
+                visible: root.resolutionOptions.length > 0
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+              }
+
+              Dropdown {
+                id: resolutionDropdown
+                width: parent.width
+                visible: root.resolutionOptions.length > 0
+                showLabel: false
+                options: root.resolutionOptions
+                value: root.resolutionValue
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                hasCursor: root.cursorActive && root.focusSection === "resolution"
+                enabled: !root.layoutApplying && !root.layoutConfirmationPending
+                onChanged: function(value) { root.setResolution(value) }
+                onHovered: function(isHovered) {
+                  if (!isHovered || root.reflowingText) return
+                  root.cursorActive = true
+                  root.focusSection = "resolution"
+                  root.selectedIndex = -1
+                }
+                onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(this)
+              }
+
+              PanelSeparator {
+                width: parent.width
+                visible: root.resolutionOptions.length > 0
+                foreground: root.bar.foreground
+              }
+
+              PanelSectionHeader {
+                width: parent.width
+                text: "ROTATION"
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+              }
+
+              Dropdown {
+                id: rotationDropdown
+                width: parent.width
+                showLabel: false
+                options: root.rotationOptions
+                value: root.rotationValue
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                hasCursor: root.cursorActive && root.focusSection === "rotation"
+                enabled: !root.layoutApplying && !root.layoutConfirmationPending
+                onChanged: function(value) { root.setRotation(value) }
+                onHovered: function(isHovered) {
+                  if (!isHovered || root.reflowingText) return
+                  root.cursorActive = true
+                  root.focusSection = "rotation"
+                  root.selectedIndex = -1
+                }
+                onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(this)
+              }
+
+              PanelSeparator {
+                width: parent.width
+                foreground: root.bar.foreground
+              }
+
+              PanelSectionHeader {
+                width: parent.width
+                text: "REFRESH RATE"
+                visible: root.refreshRateOptions.length > 0
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+              }
+
+              Dropdown {
+                id: refreshRateDropdown
+                width: parent.width
+                visible: root.refreshRateOptions.length > 0
+                showLabel: false
+                options: root.refreshRateOptions
+                value: root.refreshRateValue
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                hasCursor: root.cursorActive && root.focusSection === "refreshRate"
+                enabled: !root.layoutApplying && !root.layoutConfirmationPending
+                onChanged: function(value) { root.setRefreshRate(value) }
+                onHovered: function(isHovered) {
+                  if (!isHovered || root.reflowingText) return
+                  root.cursorActive = true
+                  root.focusSection = "refreshRate"
+                  root.selectedIndex = -1
+                }
+                onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(this)
+              }
+
+              PanelSeparator {
+                width: parent.width
+                visible: root.refreshRateOptions.length > 0
+                foreground: root.bar.foreground
+              }
+
+              PanelSeparator {
+                width: parent.width
+                visible: root.vrrAvailable
+                foreground: root.bar.foreground
+              }
+
+              PanelSectionHeader {
+                width: parent.width
+                text: "VARIABLE REFRESH RATE"
+                visible: root.vrrAvailable
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+              }
+
+              Dropdown {
+                id: vrrDropdown
+                width: parent.width
+                visible: root.vrrAvailable
+                showLabel: false
+                options: root.vrrOptions
+                value: root.vrrValue
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                hasCursor: root.cursorActive && root.focusSection === "vrr"
+                enabled: !root.layoutApplying && !root.layoutConfirmationPending
+                onChanged: function(value) { root.setVrr(value) }
+                onHovered: function(isHovered) {
+                  if (!isHovered || root.reflowingText) return
+                  root.cursorActive = true
+                  root.focusSection = "vrr"
+                  root.selectedIndex = -1
+                }
+                onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(this)
+              }
+
+              Text {
+                width: parent.width
+                visible: root.vrrAvailable
+                text: "Hyprland reports current VRR state, not controller capability. Global follows the compositor policy; preview before keeping."
+                textFormat: Text.PlainText
+                color: Qt.darker(root.bar.foreground, 1.35)
+                font.family: root.bar.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              PanelSectionHeader {
+                width: parent.width
+                text: "SCALE"
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+              }
+
+              Grid {
+                id: scaleRow
+                width: parent.width
+                columns: root.scaleValues.length
+                spacing: Style.spacing.xs
+
+                readonly property real cellWidth: root.scaleValues.length > 0
+                  ? (width - spacing * (columns - 1)) / columns
+                  : 0
+
+                Repeater {
+                  model: root.scaleValues
+
+                  ScalePill {
+                    required property string modelData
+                    required property int index
+
+                    scaleValue: modelData
+                    scaleIndex: index
+                    width: scaleRow.cellWidth
+                  }
+                }
+              }
+            }
+
+            // ---------- Monitors ----------
+            PanelSeparator {
+              visible: root.displays.length > 0
+              foreground: root.bar.foreground
+            }
+
+            ConnectedDisplaysSection {
+              id: monitorsSection
+              width: parent.width
+              visible: root.displays.length > 0
+              displays: root.displays
+              enabledDisplayCount: root.enabledDisplayCount
+              transitioning: root.displayTransitioning
+              busy: root.layoutApplying || stateProc.running
+              identifyActive: root.identifyActive
+              cursorActive: root.cursorActive
+              focusSection: root.focusSection
+              selectedIndex: root.selectedIndex
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              expanded: root.expandedSettingsSection === "monitors"
+              onToggleRequested: root.toggleSettingsSection("monitors")
+              onIdentifyRequested: root.showIdentifyOverlay()
+              onRefreshRequested: root.refresh("manual")
+              onRowHovered: function(index) {
+                if (root.reflowingText) return
+                root.cursorActive = true
+                if (index < 0) {
+                  root.focusSection = "displayActions"
+                  root.selectedIndex = index === -1 ? 0 : 1
+                } else {
+                  root.focusSection = "monitors"
+                  root.selectedIndex = index
+                }
+              }
+              onDisplayToggleRequested: function(name, enabled) { root.toggleDisplay(name, enabled) }
+            }
+
+            // ---------- Display Health: read-only until Preview ----------
+            PanelSeparator {
+              visible: root.displays.length > 0
+              foreground: root.bar.foreground
+            }
+
+            ExpandableSection {
+              width: parent.width
+              title: "DISPLAY HEALTH"
+              summary: root.displayHealth.issues.length ? "REVIEW" : "SNAPSHOT OK"
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              expanded: root.healthOpen
+              onToggleRequested: root.healthOpen = !root.healthOpen
+              Text {
+                width: parent.width
+                text: root.displayHealth.summary
                 textFormat: Text.PlainText
                 color: root.bar.foreground
                 font.family: root.bar.fontFamily
                 font.pixelSize: Style.font.caption
-                horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
               }
-            }
-
-            PanelSectionHeader {
-              width: parent.width
-              text: "RESOLUTION"
-              visible: root.resolutionOptions.length > 0
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-            }
-
-            Dropdown {
-              id: resolutionDropdown
-              width: parent.width
-              visible: root.resolutionOptions.length > 0
-              showLabel: false
-              options: root.resolutionOptions
-              value: root.resolutionValue
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-              hasCursor: root.cursorActive && root.focusSection === "resolution"
-              enabled: !root.layoutApplying && !root.layoutConfirmationPending
-              onChanged: function(value) { root.setResolution(value) }
-              onHovered: function(isHovered) {
-                if (!isHovered || root.reflowingText) return
-                root.cursorActive = true
-                root.focusSection = "resolution"
-                root.selectedIndex = -1
+              Button {
+                width: parent.width
+                text: "Refresh diagnostics"
+                bordered: true
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                onClicked: root.refresh("manual")
               }
-              onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(this)
-            }
-
-            PanelSeparator {
-              width: parent.width
-              visible: root.resolutionOptions.length > 0
-              foreground: root.bar.foreground
-            }
-
-            PanelSectionHeader {
-              width: parent.width
-              text: "ROTATION"
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-            }
-
-            Dropdown {
-              id: rotationDropdown
-              width: parent.width
-              showLabel: false
-              options: root.rotationOptions
-              value: root.rotationValue
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-              hasCursor: root.cursorActive && root.focusSection === "rotation"
-              enabled: !root.layoutApplying && !root.layoutConfirmationPending
-              onChanged: function(value) { root.setRotation(value) }
-              onHovered: function(isHovered) {
-                if (!isHovered || root.reflowingText) return
-                root.cursorActive = true
-                root.focusSection = "rotation"
-                root.selectedIndex = -1
+              Button {
+                width: parent.width
+                text: "Copy sanitized report"
+                bordered: true
+                enabled: !healthCopyProc.running
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                onClicked: root.copyHealthReport()
               }
-              onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(this)
-            }
-
-            PanelSeparator {
-              width: parent.width
-              foreground: root.bar.foreground
-            }
-
-            PanelSectionHeader {
-              width: parent.width
-              text: "REFRESH RATE"
-              visible: root.refreshRateOptions.length > 0
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-            }
-
-            Dropdown {
-              id: refreshRateDropdown
-              width: parent.width
-              visible: root.refreshRateOptions.length > 0
-              showLabel: false
-              options: root.refreshRateOptions
-              value: root.refreshRateValue
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-              hasCursor: root.cursorActive && root.focusSection === "refreshRate"
-              enabled: !root.layoutApplying && !root.layoutConfirmationPending
-              onChanged: function(value) { root.setRefreshRate(value) }
-              onHovered: function(isHovered) {
-                if (!isHovered || root.reflowingText) return
-                root.cursorActive = true
-                root.focusSection = "refreshRate"
-                root.selectedIndex = -1
+              Text {
+                width: parent.width
+                text: root.healthCopyStatus || "Copy excludes display names, identities, profile names and paths. Review before sharing."
+                textFormat: Text.PlainText
+                color: root.bar.foreground
+                font.family: root.bar.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
               }
-              onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(this)
-            }
 
-            PanelSeparator {
-              width: parent.width
-              visible: root.refreshRateOptions.length > 0
-              foreground: root.bar.foreground
-            }
-
-            PanelSeparator {
-              width: parent.width
-              visible: root.vrrAvailable
-              foreground: root.bar.foreground
-            }
-
-            PanelSectionHeader {
-              width: parent.width
-              text: "VARIABLE REFRESH RATE"
-              visible: root.vrrAvailable
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-            }
-
-            Dropdown {
-              id: vrrDropdown
-              width: parent.width
-              visible: root.vrrAvailable
-              showLabel: false
-              options: root.vrrOptions
-              value: root.vrrValue
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-              hasCursor: root.cursorActive && root.focusSection === "vrr"
-              enabled: !root.layoutApplying && !root.layoutConfirmationPending
-              onChanged: function(value) { root.setVrr(value) }
-              onHovered: function(isHovered) {
-                if (!isHovered || root.reflowingText) return
-                root.cursorActive = true
-                root.focusSection = "vrr"
-                root.selectedIndex = -1
+              PanelSectionHeader {
+                width: parent.width
+                text: "RECENT EVENTS"
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
               }
-              onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(this)
-            }
 
-            Text {
-              width: parent.width
-              visible: root.vrrAvailable
-              text: "Hyprland reports current VRR state, not controller capability. Global follows the compositor policy; preview before keeping."
-              textFormat: Text.PlainText
-              color: Qt.darker(root.bar.foreground, 1.35)
-              font.family: root.bar.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.Wrap
-            }
-
-            PanelSectionHeader {
-              width: parent.width
-              text: "SCALE"
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-            }
-
-            Grid {
-              id: scaleRow
-              width: parent.width
-              columns: root.scaleValues.length
-              spacing: Style.spacing.xs
-
-              readonly property real cellWidth: root.scaleValues.length > 0
-                ? (width - spacing * (columns - 1)) / columns
-                : 0
+              Text {
+                width: parent.width
+                visible: root.recentEvents.length === 0
+                text: "No settled display events yet. Routine polling is not recorded."
+                textFormat: Text.PlainText
+                color: Qt.darker(root.bar.foreground, 1.35)
+                font.family: root.bar.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
 
               Repeater {
-                model: root.scaleValues
+                model: root.recentEvents
 
-                ScalePill {
-                  required property string modelData
-                  required property int index
-
-                  scaleValue: modelData
-                  scaleIndex: index
-                  width: scaleRow.cellWidth
+                Text {
+                  required property var modelData
+                  width: parent.width
+                  text: Model.displayEventLabel(modelData)
+                  textFormat: Text.PlainText
+                  color: Qt.darker(root.bar.foreground, 1.25)
+                  font.family: root.bar.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
                 }
               }
-            }
-          }
 
-          // ---------- Monitors ----------
-          PanelSeparator {
-            visible: root.displays.length > 0
-            foreground: root.bar.foreground
-          }
+              PanelSeparator {
+                width: parent.width
+                foreground: root.bar.foreground
+              }
 
-          ConnectedDisplaysSection {
-            id: monitorsSection
-            width: parent.width
-            visible: root.displays.length > 0
-            displays: root.displays
-            enabledDisplayCount: root.enabledDisplayCount
-            transitioning: root.displayTransitioning
-            busy: root.layoutApplying || stateProc.running
-            identifyActive: root.identifyActive
-            cursorActive: root.cursorActive
-            focusSection: root.focusSection
-            selectedIndex: root.selectedIndex
-            foreground: root.bar.foreground
-            fontFamily: root.bar.fontFamily
-            expanded: root.expandedSettingsSection === "monitors"
-            onToggleRequested: root.toggleSettingsSection("monitors")
-            onIdentifyRequested: root.showIdentifyOverlay()
-            onRefreshRequested: root.refresh("manual")
-            onRowHovered: function(index) {
-              if (root.reflowingText) return
-              root.cursorActive = true
-              if (index < 0) {
-                root.focusSection = "displayActions"
-                root.selectedIndex = index === -1 ? 0 : 1
-              } else {
-                root.focusSection = "monitors"
-                root.selectedIndex = index
+              PanelSectionHeader {
+                width: parent.width
+                text: "LID-AWARE DOCK PROFILES"
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+              }
+
+              Text {
+                width: parent.width
+                text: "Optional: choose one saved profile for lid open and another for lid closed on this connected set. Lid state: "
+                  + String(root.lidRuleInfo.lidState || "unknown")
+                  + (root.lidRuleInfo.rules && root.lidRuleInfo.rules.enabled
+                     ? " · rule enabled" : " · rule off")
+                textFormat: Text.PlainText
+                color: root.bar.foreground
+                font.family: root.bar.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              PanelSectionHeader {
+                width: parent.width
+                text: "LID OPEN"
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+              }
+
+              Dropdown {
+                id: lidOpenDropdown
+                width: parent.width
+                showLabel: false
+                options: root.lidProfileOptions
+                value: root.lidOpenSelection
+                enabled: !root.lidRulesBusy && root.profiles.length > 0
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                onChanged: function(value) { root.lidOpenSelection = String(value) }
+              }
+
+              PanelSectionHeader {
+                width: parent.width
+                text: "LID CLOSED (EXTERNAL OUTPUT REQUIRED)"
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+              }
+
+              Dropdown {
+                id: lidClosedDropdown
+                width: parent.width
+                showLabel: false
+                options: root.lidProfileOptions
+                value: root.lidClosedSelection
+                enabled: !root.lidRulesBusy && root.profiles.length > 0
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                onChanged: function(value) { root.lidClosedSelection = String(value) }
+              }
+
+              Row {
+                width: parent.width
+                spacing: Style.spacing.xs
+                readonly property real cellWidth: (width - spacing) / 2
+
+                Button {
+                  width: parent.cellWidth
+                  text: root.lidRulesBusy ? "Saving…" : "Enable lid rule"
+                  bordered: true
+                  enabled: !root.lidRulesBusy
+                    && root.lidOpenSelection !== ""
+                    && root.lidClosedSelection !== ""
+                  foreground: root.bar.foreground
+                  fontFamily: root.bar.fontFamily
+                  fontSize: Style.font.caption
+                  onClicked: root.setLidRule(root.lidOpenSelection,
+                                             root.lidClosedSelection)
+                }
+
+                Button {
+                  width: parent.cellWidth
+                  text: "Disable"
+                  bordered: true
+                  enabled: !root.lidRulesBusy && root.lidRuleInfo.rules
+                    && root.lidRuleInfo.rules.enabled === true
+                  foreground: root.bar.foreground
+                  fontFamily: root.bar.fontFamily
+                  fontSize: Style.font.caption
+                  onClicked: root.disableLidRule()
+                }
+              }
+
+              Text {
+                width: parent.width
+                text: "Repair enables every display side by side at advertised modes, clears mirroring and remaps unavailable workspace targets. Keep within 15 seconds or it rolls back. Identity and cable problems need manual review."
+                textFormat: Text.PlainText
+                color: root.bar.foreground
+                font.family: root.bar.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+              Button {
+                width: parent.width
+                text: "Preview safe repair"
+                bordered: true
+                enabled: root.displayHealth.repairable && !root.assistanceBusy
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                onClicked: root.applyRecommendedSetup("extend")
               }
             }
-            onDisplayToggleRequested: function(name, enabled) { root.toggleDisplay(name, enabled) }
           }
 
           Item {
@@ -3357,6 +3449,7 @@ Panel {
     remainingSeconds: root.layoutConfirmationSeconds
     busy: root.layoutApplying
     keepPolicy: root.displayConfirmationPolicy
+    errorText: root.layoutError
     foreground: root.bar.foreground
     urgent: root.bar.urgent
     fontFamily: root.bar.fontFamily

@@ -53,10 +53,13 @@ Keep evidence.
 - Optional per-display VRR policy where Hyprland reports VRR state
 - Persistent anchor displays and signed coordinates
 - Identify overlays, read-only Refresh, and transitional/disabled status
+- A simple first view: Extend, Duplicate, External only and Laptop only, the
+  arrangement with **Swap sides** and **Preview layout**, and everything else
+  under **Advanced settings**
 - Internal only, External only, Extend, and compatibility-checked Duplicate
   presets with remembered variants
-- Settled-hotplug and startup restore previews only for exact, strongly identified connected sets
-- Actionable restore notifications: Undo this preview or Open Monitor Studio
+- Automatic restore on hotplug, startup and config reload, only for exact, strongly identified connected sets
+- Restore notifications with Undo
 - Read-only Display Health diagnostics, sanitized report copy, and guarded repair previews
 - New-set recommendations: Extend, Mirror, or Arrange manually
 
@@ -69,10 +72,13 @@ Quickshell screen list (including disabled outputs). Only exact matches with
 strong identity evidence qualify; moved, weak, ambiguous, connector-only legacy
 and unknown sets never auto-apply. An already matching topology is a no-op.
 
-Restoration uses the existing 15-second preview and watchdog, not an implicit
-Keep. An attempted or skipped generation is fenced in private runtime state,
-so Undo, timeout and widget recreation do not cause restore loops. A genuinely
-observed different set re-arms restoration. Editing, dragging, pending or busy
+A qualifying profile applies without a countdown and the notification offers
+Undo. The saved profile is not rewritten. If the screens do not end up as
+saved, the 15-second preview and watchdog are used instead, with Undo and Open
+notifications. An attempted or skipped generation is fenced in private runtime
+state, so Undo, timeout and widget recreation do not cause restore loops; a
+config reload re-arms it. A genuinely
+observed different set re-arms restoration. Editing, dragging, pending
 transactions, Display Health, and explicit read-only refresh suppress that
 observation rather than retrying after the user finishes editing. Edit guards
 are shared between per-screen instances in the shell engine.

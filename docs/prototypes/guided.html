@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Monitor Studio · guided</title>
+<style>
+:root{color-scheme:dark;--mint:#a4ecc6;--edge:#394640;--dim:#afbeb7;--panel:#161e1b;font:15px/1.5 system-ui,sans-serif;color:#edf6ef;background:#0c110f}
+*{box-sizing:border-box}
+body{margin:0;min-height:100svh;display:grid;grid-template-columns:minmax(0,1fr);place-items:center;padding:3vw}
+main,dialog{background:var(--panel);border:1px solid #515f57;box-shadow:0 18px 60px #0005;border-radius:8px;width:min(100%,760px);min-width:0}
+main{--pad:clamp(14px,3vw,28px)}
+header,footer,.row,button,.tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,footer{padding:16px var(--pad)}
+header{border-bottom:1px solid var(--edge)}
+footer{border-top:1px solid var(--edge)}
+section{padding:22px var(--pad)}
+h1,h2,p{margin:0}
+h1,b,small,.tag,.num,button,summary,select,input{font-family:ui-monospace,"DejaVu Sans Mono",monospace}
+h1{font-size:16px;letter-spacing:-.5px}
+h2{font-size:23px;letter-spacing:-.6px;line-height:1.25}
+p,small,label,#status,.tools{color:var(--dim);font-size:14px}
+small,.tag{font-size:12px}
+.tag{letter-spacing:1.3px;text-transform:uppercase;color:var(--mint)}
+.push{margin-left:auto}
+svg{width:20px;height:20px;color:var(--mint);flex:none}
+button,select,input,summary{font-size:13px;color:inherit;background:#202b26;border:1px solid #48574f;border-radius:4px;padding:10px 14px;cursor:pointer}
+button{justify-content:center}
+button:hover,summary:hover,select:hover{border-color:var(--mint);background:#2c3a33}
+:focus-visible{outline:3px solid #ffdc91;outline-offset:3px;z-index:5}
+.primary,.primary:hover{background:var(--mint);color:#10241b;border-color:transparent;font-weight:bold}
+.primary:hover{background:#c8ffde}
+[aria-pressed=true]{color:var(--mint);border-color:var(--mint);background:#213a2f}
+[hidden]{display:none!important}
+#choices{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:18px 0}
+#choices button{flex-direction:column;padding:14px 4px;gap:6px;position:relative}
+#choices svg{width:54px;height:31px;color:inherit}
+#choices [aria-pressed=true]:after{content:'✓';position:absolute;top:4px;right:8px}
+#board{height:clamp(245px,33vh,400px);position:relative;overflow:hidden;background:radial-gradient(#324039 1px,transparent 1px) center/18px 18px,#101613;border:1px solid var(--edge);border-radius:5px;container-type:inline-size}
+.screen{position:absolute;flex-direction:column;flex-wrap:nowrap;padding:0;gap:0;background:#202e36;color:white;border:2px solid #83959f;overflow:hidden;touch-action:none;user-select:none;min-width:0;min-height:0;cursor:grab;container-type:inline-size}
+.screen[aria-pressed=true]{background:#203e35;color:white;border-color:var(--mint)}
+.screen svg{position:absolute;inset:0;width:100%;height:100%;color:#7ba1bc}
+.screen[aria-pressed=true] svg{color:var(--mint)}
+.screen span{position:relative;text-shadow:0 1px 4px #000}
+.num{font-size:clamp(18px,14cqw,42px);line-height:1.1;font-weight:bold}
+.name{font-size:clamp(11px,6cqw,18px)}
+@container (width < 108px){.name{display:none}}
+.screen:active{cursor:grabbing}
+.tools{margin:12px 0;justify-content:space-between}
+.tools button{padding:6px 10px}
+details{margin-top:16px}
+summary{background:transparent}
+.settings{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:16px 0}
+select,input{display:block;width:100%;margin-top:6px;color:white;cursor:auto;min-width:0}
+select{cursor:pointer}
+label{min-width:0}
+#status{flex:1;min-width:145px;overflow-wrap:anywhere}
+#steps{margin-bottom:18px;display:flex;gap:8px}
+#steps span{flex:1;border-bottom:3px solid var(--edge);padding-bottom:8px;color:var(--dim);font:13px monospace}
+#steps [aria-current=step]{color:var(--mint);border-color:currentColor}
+.guided{max-width:640px}
+.guided #choices{grid-template-columns:1fr 1fr}
+.guided #choices button{padding:26px 6px}
+.canvas{width:min(100%,1250px)}
+.canvas section{display:grid;grid-template-columns:minmax(0,1fr) 255px;gap:24px}
+.canvas #board{height:clamp(350px,52vh,700px)}
+.canvas #choices button{flex-direction:row}
+.canvas #choices svg{width:36px}
+.canvas .settings{grid-template-columns:1fr}
+aside{border-left:1px solid var(--edge);padding-left:22px}
+aside h2{margin:12px 0;font-size:19px}
+dialog{width:min(440px,94vw);padding:24px;color:inherit}
+dialog::backdrop{background:#020705cf}
+dialog p,#list,#review{margin:14px 0}
+#list{display:grid;gap:8px}
+#list button{justify-content:space-between;overflow-wrap:anywhere}
+progress{accent-color:var(--mint);width:100%;margin-bottom:18px}
+#review{white-space:pre-line;line-height:1.9}
+@media(max-width:930px){
+.canvas section{display:block}
+aside{border:0;padding:12px 0 0}
+.canvas .settings{grid-template-columns:1fr 1fr}
+}
+@media(max-width:590px){
+body{padding:6px}
+#choices{grid-template-columns:1fr 1fr}
+header .tag{display:none}
+button,select{padding:9px;font-size:12px}
+h1{font-size:14px}
+#status{flex-basis:100%}
+#steps span{font-size:11px}
+}
+</style>
+<main class="guided">
+<header>
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2 4h16v12H2zM6 20h8m-4-4v4M18 8h4v11h-5"/></svg>
+<h1>Monitor Studio</h1><span class="tag">/ Demo</span>
+<button class="push" id="profiles">Saved profiles ▾</button>
+</header>
+<section>
+<div>
+<nav id="steps" aria-label="Setup progress" hidden><span>01 Mode</span><span>02 Arrange</span><span>03 Review</span></nav>
+<h2 tabindex="-1" id="title"></h2>
+<p id="hint" style="margin-top:6px"></p>
+<div id="choices" role="group" aria-label="Display mode"></div>
+<div id="layout">
+<div id="board" role="group" aria-label="Monitor arrangement"></div>
+<div class="tools"><span id="position"></span><button id="swap">⇄ Swap sides</button></div>
+</div>
+<div id="review" hidden></div>
+<details id="advanced"><summary>Advanced settings</summary><div id="controls"></div></details>
+</div>
+<aside hidden><span class="tag">Selected display</span></aside>
+</section>
+<footer><span role="status" id="status"></span>
+<button id="reset">Reset</button><button id="go" class="primary">Preview layout →</button></footer>
+</main>
+<dialog id="library" aria-labelledby="libTitle">
+<div class="row"><h2 id="libTitle">Saved profiles</h2><button class="push" id="close">Close</button></div>
+<p>Choose a layout to edit before previewing it.</p>
+<div id="list"></div>
+<form id="save"><label>Save this draft as a new profile<input required maxlength="32" placeholder="Profile name" id="profileName"></label>
+<div class="row" style="margin-top:14px"><small id="storage">Stored in this browser</small><button class="primary push">Save profile</button></div></form>
+</dialog>
+<dialog id="confirmLayout" aria-labelledby="question" aria-describedby="warning">
+<h2 id="question">Keep this layout?</h2>
+<p id="summary"></p>
+<p id="warning">Reverting automatically in <strong id="seconds">15</strong> seconds.</p>
+<progress max="15" value="15" aria-label="Time remaining"></progress>
+<div class="row"><button id="revert">Revert</button><button id="keep" class="primary push">Keep</button></div>
+</dialog>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const guided='guided'==='guided', canvas='guided'==='canvas';
+const names=['Studio Display','Laptop'], ports=['DP-4','eDP-1'];
+const modes=['Extend','Duplicate','External only','Laptop only'];
+const icons=[
+ '<rect x="3" y="6" width="28" height="19"/><rect x="35" y="11" width="20" height="14"/><path d="M10 29h14m8 0h26"/>',
+ '<rect x="6" y="3" width="33" height="21"/><rect x="19" y="10" width="33" height="21" fill="var(--panel)"/>',
+ '<rect x="10" y="3" width="38" height="23"/><path d="M29 26v5m-10 0h20"/>',
+ '<rect x="13" y="6" width="32" height="21"/><path d="M8 30h42"/>'
+];
+const initial={mode:0,side:0,displays:[['2560 × 1440','60 Hz','100%','Landscape'],['1920 × 1080','60 Hz','100%','Landscape']]};
+let kept=structuredClone(initial), draft=structuredClone(kept), selected=0, step=0;
+const key='studio-demo-guided-v1';
+let saved=[['Home desk',initial],['Presentation',{...initial,mode:1}],['Laptop on left',{...initial,side:2}]];
+try{saved=JSON.parse(localStorage.getItem(key))||saved}catch{$('storage').textContent='This tab only'}
+const active=()=>draft.mode<2?[0,1]:[draft.mode-2];
+const placement=()=>draft.mode===0?'Laptop '+['on the right','below','on the left','above'][draft.side]:modes[draft.mode];
+const describe=()=>placement()+'\n'+active().map(i=>names[i]+' · '+draft.displays[i].join(' · ')).join('\n');
+if(canvas){
+ const aside=document.querySelector('aside');
+ aside.hidden=false;
+ aside.append($('controls'));
+ $('advanced').hidden=true;
+}
+modes.forEach((label,i)=>{
+ const button=document.createElement('button');
+ button.innerHTML='<svg aria-hidden="true" viewBox="0 0 58 34" fill="none" stroke="currentColor" stroke-width="2">'+icons[i]+'</svg>'+label;
+ button.onclick=()=>{draft.mode=i;render('Mode selected')};
+ $('choices').append(button);
+});
+function settings(){
+ const d=draft.displays[selected];
+ $('controls').innerHTML='<h2>'+names[selected]+'</h2><small>'+ports[selected]+' · Display '+(selected+1)+'</small><div class="settings"></div>';
+ const options=[
+ selected?['1920 × 1080','1280 × 720']:['2560 × 1440','1920 × 1080'],
+ ['60 Hz','120 Hz'],['100%','125%','150%','200%'],['Landscape','Portrait']];
+ options.forEach((values,i)=>{
+  const label=document.createElement('label');
+  label.textContent=['Resolution','Refresh rate','Scale','Rotation'][i];
+  const select=document.createElement('select');
+  values.forEach(v=>select.add(new Option(v,v,false,v===d[i])));
+  select.onchange=()=>{d[i]=select.value;fit();$('status').textContent='Unconfirmed changes'};
+  label.append(select);
+  $('controls').lastChild.append(label);
+ });
+}
+// The side index follows the laptop clockwise around the external display.
+const board=$('board'),tiles=[];
+function fit(){
+ if(!board.clientWidth)return;
+ const sizes=draft.displays.map(([res,,scale,rotation])=>{
+  const size=res.split(' × ').map(v=>v/parseInt(scale));
+  return rotation==='Portrait'?size.reverse():size;
+ });
+ const side=draft.mode===0?draft.side:0, vertical=side%2;
+ const order=active();
+ if(side>=2)order.reverse();
+ const total=axis=>order.map(i=>sizes[i][axis]).reduce((a,b)=>axis===vertical?a+b:Math.max(a,b));
+ const factor=Math.min((board.clientWidth-34)/total(0),(board.clientHeight-46)/total(1),canvas?20:12);
+ let offset=(vertical?board.clientHeight:board.clientWidth)/2-total(vertical)*factor/2-3*(order.length-1);
+ order.forEach(i=>{
+  const [w,h]=sizes[i].map(n=>n*factor);
+  Object.assign(tiles[i].style,{width:w+'px',height:h+'px',left:(vertical?(board.clientWidth-w)/2:offset)+'px',top:(vertical?offset:(board.clientHeight-h)/2)+'px'});
+  offset+=(vertical?h:w)+6;
+ });
+}
+new ResizeObserver(fit).observe(board);
+function move(i,side){
+ draft.side=(side+2*(1-i))%4;
+ render(placement());
+}
+names.forEach((name,i)=>{
+ const tile=document.createElement('button');
+ tile.className='screen';
+ tiles.push(tile);
+ board.append(tile);
+ tile.setAttribute('aria-label',name+', display '+(i+1));
+ tile.setAttribute('aria-describedby','position');
+ tile.innerHTML='<svg viewBox="0 0 300 170" preserveAspectRatio="none" aria-hidden="true" fill="currentColor"><circle cx="246" cy="36" r="18" opacity=".55"/><path opacity=".17" d="M0 100 54 59 97 106 120 94 160 132 231 77 255 92 300 54V170H0Z"/><path opacity=".3" d="M0 79 38 112 55 100 139 154 207 118 225 124 279 83 300 99V170H0Z"/><path fill="#0c211e" opacity=".8" d="M0 109 81 144 108 138 173 163 212 143 234 146 300 114V170H0Z"/></svg><span class="num">'+(i+1)+'</span><span class="name">'+name+'</span>';
+ const choose=()=>{if(selected!==i){selected=i;render($('status').textContent)}};
+ tile.onclick=choose;
+ tile.onfocus=choose;
+ tile.onkeydown=e=>{
+  const side=['ArrowRight','ArrowDown','ArrowLeft','ArrowUp'].indexOf(e.key);
+  if(side<0||draft.mode!==0)return;
+  e.preventDefault();selected=i;move(i,side);
+ };
+ let drag;
+ tile.onpointerdown=e=>{
+  if(e.button!==0||!e.isPrimary)return;
+  choose();
+  if(draft.mode!==0)return;
+  tile.setPointerCapture(e.pointerId);
+  drag=[e.clientX,e.clientY];
+  tile.style.zIndex=4;
+ };
+ tile.onpointermove=e=>{
+  if(!drag)return;
+  tile.style.transform='translate('+(e.clientX-drag[0])+'px,'+(e.clientY-drag[1])+'px)';
+ };
+ tile.onlostpointercapture=tile.onpointercancel=()=>{
+  drag=null;tile.style.transform='';tile.style.zIndex='';
+ };
+ tile.onpointerup=e=>{
+  if(!drag)return;
+  const dx=e.clientX-drag[0],dy=e.clientY-drag[1];
+  tile.onpointercancel();
+  if(Math.hypot(dx,dy)<5)return;
+  const other=tiles[1-i].getBoundingClientRect();
+  const x=e.clientX-other.left-other.width/2,y=e.clientY-other.top-other.height/2;
+  const across=Math.abs(x)/other.width,down=Math.abs(y)/other.height;
+  // Dropping onto the other screen swaps places.
+  if(Math.max(across,down)<.35)move(1,(draft.side+2)%4);
+  else move(i,down>across?(y>0?1:3):(x>0?0:2));
+ };
+});
+$('swap').onclick=()=>move(1,(draft.side+2)%4);
+function render(message){
+ if(!active().includes(selected))selected=active()[0];
+ $('steps').hidden=!guided;
+ Array.from($('steps').children).forEach((el,i)=>el.setAttribute('aria-current',i===step?'step':'false'));
+ $('title').textContent=guided?['How do you want to use your screens?','Match your desk','Check your layout'][step]:canvas?'Arrange displays':'Set up your displays';
+ $('choices').hidden=guided&&step!==0;
+ $('layout').hidden=guided&&step===0;
+ $('advanced').hidden=canvas||(guided&&step!==1);
+ $('review').hidden=!guided||step!==2;
+ $('review').textContent=describe();
+ $('hint').textContent=guided&&step===0?'Two displays connected. Choose a mode or load a saved profile.':
+ guided&&step===2?'Preview for 15 seconds. Choose Keep to confirm.':
+ ['Drag a display or use its arrow keys to snap it to another side.','Both screens show the same desktop. Choose Extend to move them.','The laptop screen is off.','The external display is off.'][draft.mode];
+ $('go').textContent=guided&&step<2?['Next: Arrange →','Next: Review →'][step]:'Preview layout →';
+ $('reset').textContent=guided&&step>0?'← Back':'Reset';
+ $('position').textContent=placement();
+ $('swap').hidden=draft.mode!==0||(guided&&step===2);
+ Array.from($('choices').children).forEach((b,i)=>b.setAttribute('aria-pressed',draft.mode===i));
+ tiles.forEach((b,i)=>{
+  b.hidden=!active().includes(i);
+  b.disabled=guided&&step===2;
+  b.style.cursor=b.disabled?'default':draft.mode===0?'grab':'pointer';
+  b.setAttribute('aria-pressed',i===selected);
+ });
+ settings();fit();
+ $('status').textContent=message;
+}
+function navigate(n,message){
+ step=n;render(message);
+ if(guided)$('title').focus();
+}
+$('reset').onclick=()=>{
+ if(guided&&step){navigate(step-1,'Draft retained');return}
+ draft=structuredClone(kept);render('Restored current layout');
+};
+$('profiles').onclick=()=>{
+ $('list').replaceChildren();
+ saved.forEach(([name,data])=>{
+  const b=document.createElement('button');
+  b.textContent=name;
+  const detail=document.createElement('small');
+  detail.textContent=modes[data.mode];
+  b.append(detail);
+  b.onclick=()=>{
+   draft=structuredClone(data);$('library').close();
+   navigate(guided?1:0,'Loaded “'+name+'” as a draft');
+  };
+  $('list').append(b);
+ });
+ $('library').showModal();
+};
+$('close').onclick=()=>$('library').close();
+$('profileName').oninput=e=>e.target.setCustomValidity('');
+$('save').onsubmit=e=>{
+ e.preventDefault();
+ const input=$('profileName'),name=input.value.trim();
+ if(!name||saved.some(([n])=>n.toLowerCase()===name.toLowerCase())){
+  input.setCustomValidity('Enter a unique profile name.');input.reportValidity();return;
+ }
+ saved.push([name,structuredClone(draft)]);
+ let message='Profile saved';
+ try{localStorage.setItem(key,JSON.stringify(saved))}catch{message='Saved for this tab only';$('storage').textContent='This tab only'}
+ input.value='';$('library').close();$('status').textContent=message;
+};
+let timer,deadline;
+const modal=$('confirmLayout');
+function finish(accept){
+ clearInterval(timer);
+ const expired=Date.now()>=deadline;
+ if(accept&&!expired)kept=structuredClone(draft);
+ else draft=structuredClone(kept);
+ modal.close();
+ navigate(0,expired?'Time expired. Layout reverted.':accept?'Layout kept':'Layout reverted');
+}
+function tick(){
+ const left=Math.ceil((deadline-Date.now())/1000);
+ if(left<=0)return finish(false);
+ $('seconds').textContent=left;
+ document.querySelector('progress').value=left;
+}
+$('go').onclick=()=>{
+ if(guided&&step<2)return navigate(step+1,'Step '+(step+2)+' of 3');
+ $('summary').textContent=describe();
+ $('summary').style.whiteSpace='pre-line';
+ deadline=Date.now()+15000;
+ tick();timer=setInterval(tick,150);modal.showModal();
+};
+$('keep').onclick=()=>finish(true);
+$('revert').onclick=()=>finish(false);
+modal.oncancel=e=>{e.preventDefault();finish(false)};
+render('2 connected · Simulated displays');
+</script>
+</html>

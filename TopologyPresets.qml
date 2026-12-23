@@ -24,7 +24,7 @@ Column {
   spacing: Style.space(6)
 
   PanelSectionHeader {
-    text: "MULTIPLE DISPLAYS"
+    text: "SET UP YOUR DISPLAYS"
     foreground: root.foreground
     fontFamily: root.fontFamily
   }
@@ -32,20 +32,7 @@ Column {
   Row {
     width: parent.width
     spacing: Style.spacing.xs
-    readonly property real cellWidth: (width - spacing * 2) / 3
-
-    Button {
-      width: parent.cellWidth
-      text: "Internal only"
-      focusable: true
-      bordered: true
-      active: root.currentPreset === "internal"
-      hasCursor: root.cursorActive && root.focusSection === "presets" && root.selectedIndex === 0
-      enabled: !root.busy && root.internalAvailable
-      foreground: root.foreground
-      fontFamily: root.fontFamily
-      onClicked: root.presetRequested("internal")
-    }
+    readonly property real cellWidth: (width - spacing * 3) / 4
 
     Button {
       width: parent.cellWidth
@@ -53,11 +40,28 @@ Column {
       focusable: true
       bordered: true
       active: root.currentPreset === "extend"
-      hasCursor: root.cursorActive && root.focusSection === "presets" && root.selectedIndex === 1
+      hasCursor: root.cursorActive && root.focusSection === "presets" && root.selectedIndex === 0
       enabled: !root.busy && root.extendAvailable
       foreground: root.foreground
       fontFamily: root.fontFamily
+      fontSize: Style.font.caption
+      horizontalPadding: Style.space(4)
       onClicked: root.presetRequested("extend")
+    }
+
+    Button {
+      width: parent.cellWidth
+      text: "Duplicate"
+      focusable: true
+      bordered: true
+      active: root.currentPreset === "duplicate"
+      hasCursor: root.cursorActive && root.focusSection === "presets" && root.selectedIndex === 1
+      enabled: !root.busy && root.duplicateAvailable
+      foreground: root.foreground
+      fontFamily: root.fontFamily
+      fontSize: Style.font.caption
+      horizontalPadding: Style.space(4)
+      onClicked: root.presetRequested("duplicate")
     }
 
     Button {
@@ -70,25 +74,30 @@ Column {
       enabled: !root.busy && root.externalAvailable
       foreground: root.foreground
       fontFamily: root.fontFamily
+      fontSize: Style.font.caption
+      horizontalPadding: Style.space(4)
       onClicked: root.presetRequested("external")
     }
-  }
 
-  Button {
-    width: parent.width
-    text: "Duplicate"
-    focusable: true
-    bordered: true
-    active: root.currentPreset === "duplicate"
-    hasCursor: root.cursorActive && root.focusSection === "presets" && root.selectedIndex === 3
-    enabled: !root.busy && root.duplicateAvailable
-    foreground: root.foreground
-    fontFamily: root.fontFamily
-    onClicked: root.presetRequested("duplicate")
+    Button {
+      width: parent.cellWidth
+      text: "Laptop only"
+      focusable: true
+      bordered: true
+      active: root.currentPreset === "internal"
+      hasCursor: root.cursorActive && root.focusSection === "presets" && root.selectedIndex === 3
+      enabled: !root.busy && root.internalAvailable
+      foreground: root.foreground
+      fontFamily: root.fontFamily
+      fontSize: Style.font.caption
+      horizontalPadding: Style.space(4)
+      onClicked: root.presetRequested("internal")
+    }
   }
 
   Text {
     width: parent.width
+    visible: !root.duplicateAvailable || root.currentPreset === "duplicate"
     text: root.duplicateSummary
     textFormat: Text.PlainText
     color: Qt.darker(root.foreground, 1.35)
