@@ -145,7 +145,8 @@ labels out of those tooltips and uses trusted static workspace guidance there.
 - Restore re-enumerates the current displays and applies the active profile
   only when every saved identity is an exact match. A moved, weak, ambiguous,
   or new set performs no `hyprctl eval` and reports a recoverable status
-  instead. Connector-only legacy profiles retain their original exact-name
+  instead. An imported profile is left out of restore until it has been
+  previewed and kept; a hardware match only shows that it is compatible. Connector-only legacy profiles retain their original exact-name
   behavior until their first confirmed v2 Keep records strong identities.
 - Confirming a moved layout requires an explicit `update-profile` or
   `fork-profile` choice. Forking preserves the source profile; updating changes

@@ -167,7 +167,8 @@ source and bar placement.
 11. In **Profiles**, copy a profile to the clipboard with **Export**, or use the
     identity toggle first for same-hardware backups. **Import from clipboard**
     validates the complete file before saving, assigns fresh local IDs and
-    de-duplicates names. Imported profiles that omit identity evidence show a
+    de-duplicates names. An imported profile is never restored automatically
+    until you preview it and **Keep** it. Imported profiles that omit identity evidence show a
     **Map** action when their connector set matches; mapping never applies a
     layout or changes the reconnect preference.
 12. **Display Health → Recent events** lists settled connection changes, profile

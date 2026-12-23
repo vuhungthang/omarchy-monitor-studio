@@ -102,4 +102,37 @@ test "$(live_x)" = 500
 bash "$script" revert unsaved
 test "$(live_x)" = 0
 
+# An imported profile is never applied until it has been previewed and kept.
+unset HYPRCTL_WORKSPACERULES
+drift 0
+bash "$script" preview mine "$(layout 0)" "$(layout 0)" '{}'; bash "$script" keep mine
+envelope=$(bash "$script" export-profile "$(jq -r .activeProfileId "$state/profiles.json")" true \
+  | jq -c '.profiles[0].topology.monitors[0].x = 300 | .profiles[0].topology.variants = {}')
+rm -f "$state"/profiles.json* "$state/undo.json"; rm -rf "${run:?}"
+bash "$script" import-profiles "$envelope" >/dev/null
+imported=$(jq -r '.profiles[0].id' "$state/profiles.json")
+bash "$script" profile-action select "$imported"
+not_applied() {
+  drift 0; replug; restore; test "$(live_x)" = 0
+  restore rearm; test "$(live_x)" = 0
+  bash "$script" restore >/dev/null 2>&1 || true; test "$(live_x)" = 0
+}
+not_applied
+# Keeping a different layout does not confirm, or overwrite, the import.
+keep other 0
+test "$(jq --arg i "$imported" '.profiles[]|select(.id==$i).topology.monitors[0].x' "$state/profiles.json")" = 300
+# A duplicate, or an import from an older version, is not trusted either.
+rm -rf "${run:?}"
+jq --arg i "$imported" '.profiles |= map(select(.id == $i) | del(.needsConfirmation))' \
+  "$state/profiles.json" >"$root/tmp"; cp "$root/tmp" "$state/profiles.json"
+not_applied
+bash "$script" profile-action duplicate "$imported" Copy >/dev/null
+not_applied
+# Preview and Keep makes it trusted.
+bash "$script" preview confirm "$(layout 300)" "$(layout 0)" '{}'
+bash "$script" keep confirm update-profile "$imported"
+jq --arg i "$imported" '.profiles |= map(select(.id == $i))' "$state/profiles.json" >"$root/tmp"; cp "$root/tmp" "$state/profiles.json"
+rm -rf "${run:?}"; drift 0; restore
+test "$(live_x)" = 300
+
 echo 'recovery tests passed'

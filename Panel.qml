@@ -2004,7 +2004,7 @@ Panel {
         var result = null
         try { result = JSON.parse(String(importProfilesOutput.text || "{}")) } catch (e) {}
         root.profileTransferStatus = result && result.profileCount
-          ? "Imported " + result.profileCount + " profile(s). Review and map them below."
+          ? "Imported " + result.profileCount + " profile(s). Preview and Keep one before it restores automatically."
           : "Profiles imported."
         root.profileSectionOpen = true
         root.refresh("manual")

@@ -182,6 +182,16 @@ profile_store_rename() {
   profile_store_save "$store"
 }
 
+# Imported profiles stay out of automatic restore until previewed and kept.
+# The id test covers imports made before needsConfirmation was recorded.
+_profile_store_unconfirmed='def unconfirmed:
+  if has("needsConfirmation") then .needsConfirmation == true
+  else (.id | startswith("import-")) end;'
+
+profile_store_confirmed() {
+  jq -c "$_profile_store_unconfirmed"' .profiles |= map(select(unconfirmed | not))' <<<"$1"
+}
+
 profile_store_select() {
   local id="$1" store
   [[ $id =~ ^[A-Za-z0-9._-]+$ ]] || return 2
@@ -199,9 +209,10 @@ profile_store_duplicate() {
   profile_store_has_id "$store" "$source_id" || return 2
   new_id="profile-$(date +%s%N)"
   now=$(profile_store_iso_now)
-  store=$(jq -c --arg source "$source_id" --arg id "$new_id" --arg name "$name" --arg now "$now" '
+  store=$(jq -c --arg source "$source_id" --arg id "$new_id" --arg name "$name" --arg now "$now" "$_profile_store_unconfirmed"'
     ([.profiles[] | select(.id == $source)][0]
-      + {id: $id, name: $name, createdAt: $now, updatedAt: $now}) as $copy
+      | . + {id: $id, name: $name, createdAt: $now, updatedAt: $now,
+             needsConfirmation: unconfirmed}) as $copy
     | .profiles += [$copy] | .activeProfileId = $id
   ' <<<"$store")
   profile_store_save "$store"
@@ -376,6 +387,7 @@ profile_store_import_profiles_file() {
             matchPolicy: (if (($profile.matchPolicy // {}).identities | type) == "array"
               then {identities: $profile.matchPolicy.identities}
               else {legacyConnectorOnly: true} end),
+            needsConfirmation: true,
             createdAt: $now,
             updatedAt: $now
           } as $record

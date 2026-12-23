@@ -461,7 +461,8 @@ persist_state() {
     return 2
   fi
 
-  status=$(profile_store_status "$store" "$snapshot") || return 1
+  # A plain Keep must not overwrite, and so confirm, an imported profile.
+  status=$(profile_store_status "$(profile_store_confirmed "$store")" "$snapshot") || return 1
   if [[ $choice == update-profile ]]; then
     profile_id=$source_profile_id
   elif [[ $choice == fork-profile ]]; then
@@ -484,6 +485,7 @@ persist_state() {
                          monitors: $monitors, workspaces: $workspaces, anchor: $anchor}}
                        end)},
                    matchPolicy: {identities: $identities},
+                   needsConfirmation: false,
                    updatedAt: $now} else . end))
         as $profiles
         | . + {profiles: $profiles, activeProfileId: $id}' <<<"$store")
@@ -750,7 +752,7 @@ auto_restore_layout() {
   [[ ! -e $(restore_off_file) && ! -f $runtime_root/restore-paused ]] || return 0
   has_active_transaction && return 0
   profile_store_load || return 0
-  store=$(<"$(profile_store_file)")
+  store=$(profile_store_confirmed "$(<"$(profile_store_file)")") || return 2
 
   chosen=""
   if [[ -n $lid ]]; then
@@ -991,7 +993,7 @@ restore_layout() {
       echo "Saved display profile store is unreadable; not applied" >&2
       return 3
     }
-    store=$(<"$(profile_store_file)")
+    store=$(profile_store_confirmed "$(<"$(profile_store_file)")") || return 3
     status=$(profile_store_status "$store" "$snapshot") || return 3
     profile_id=$(jq -r '.profileId' <<<"$status")
     if [[ $(jq -r '.status' <<<"$status") != exact || -z $profile_id ]]; then
